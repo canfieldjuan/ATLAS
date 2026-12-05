@@ -71,6 +71,7 @@ schema, boundary-value and draft-writer cases the Review Contract names.
 
 Ownership lane: eom/invoicing-mcp
 Slice phase: Functional validation
+Max files: 5
 
 Phase note: the invoicing flow is shipped; real November use showed the
 line-item edit path does not work through MCP, so this proves that path on
@@ -324,6 +325,6 @@ schema there.
 | `.github/workflows/atlas_invoicing_checks.yml` | 3 |
 | `atlas_brain/mcp/invoicing_draft_writer_server.py` | 16 |
 | `atlas_brain/mcp/invoicing_server.py` | 121 |
-| `plans/PR-Invoicing-MCP-Structured-Line-Items.md` | 329 |
+| `plans/PR-Invoicing-MCP-Structured-Line-Items.md` | 330 |
 | `tests/test_invoicing_mcp_line_items.py` | 484 |
-| **Total** | **953** |
+| **Total** | **954** |
