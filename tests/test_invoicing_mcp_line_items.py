@@ -132,6 +132,22 @@ def test_boundary_values_admitted(line_items, admitted):
     assert invoicing_server._admit_line_items(json.dumps(line_items)) == (admitted, None)
 
 
+@pytest.mark.parametrize("line_items", [None, "json-text"], ids=["array", "json-text"])
+@pytest.mark.parametrize("key", ["quantity", "unit_price"])
+def test_float_range_boundary(key, line_items):
+    # The largest finite float is admitted exactly; the next decimal step past
+    # it is rejected rather than stored as infinity. Whether totals built from
+    # such values fit the invoice columns is the repository's (issue 2556).
+    def admit(text):
+        lines = [{**_OK, key: text}]
+        return invoicing_server._admit_line_items(json.dumps(lines) if line_items else lines)
+
+    items, error = admit("1.7976931348623157e308")
+    assert error is None and items[0][key] == 1.7976931348623157e308
+    items, error = admit("1.7976931348623159e308")
+    assert items is None and "too large" in error
+
+
 # --- rejected input ------------------------------------------------------------------
 
 _OK = {"description": "Office Cleaning", "quantity": 1, "unit_price": 97}
@@ -184,8 +200,9 @@ async def test_rejected_line_items_stop_before_the_repository(tool, path, line_i
 #
 # Grammar axes: field keys x value families x transport containers. The verdict
 # for every generated line comes from _spec_oracle, which restates the line-item
-# spec (numbers are finite numbers or numeric text; description and date are
-# text or null) without calling the code under test. The same axes run
+# spec (numbers are numbers or numeric text that fit a finite float, the type
+# they are stored as; description and date are text or null) without calling
+# the code under test. The same axes run
 # end-to-end through the real tools and repository below.
 
 VALUE_FAMILIES = {
@@ -202,6 +219,12 @@ VALUE_FAMILIES = {
     "infinity": float("inf"),
     "list": [1],
     "object": {"n": 1},
+    # The float conversion boundary: finite as Decimal, out of float range.
+    "overflow-text": "1e309",
+    "huge-int": 10**400,
+    # Below float range: stored as 0.0 or a subnormal, never non-finite.
+    "underflow-text": "1e-400",
+    "subnormal-text": "1e-309",
 }
 FIELD_KEYS = ("quantity", "unit_price", "description", "date")
 TRANSPORT_CONTAINERS = ("array", "json-text")
@@ -211,17 +234,13 @@ OK_ADMITTED = {"description": "Office Cleaning", "quantity": 1.0, "unit_price": 
 def _spec_oracle(key: str, value) -> tuple[bool, object]:
     """Spec-derived verdict for one field: (admitted, value as admitted)."""
     if key in ("quantity", "unit_price"):
-        if isinstance(value, bool) or value is None:
+        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
             return False, None
-        if isinstance(value, (int, float)):
-            return math.isfinite(value), float(value)
-        if isinstance(value, str):
-            try:
-                number = Decimal(value)
-            except InvalidOperation:
-                return False, None
-            return number.is_finite(), float(number)
-        return False, None
+        try:
+            number = float(Decimal(value) if isinstance(value, str) else value)
+        except (InvalidOperation, OverflowError):
+            return False, None
+        return (True, number) if math.isfinite(number) else (False, None)
     if value is None or isinstance(value, str):
         return True, value
     return False, None

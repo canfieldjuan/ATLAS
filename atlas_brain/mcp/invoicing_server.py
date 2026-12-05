@@ -27,6 +27,7 @@ Run:
 import base64
 import json
 import logging
+import math
 import os
 import sys
 import uuid as _uuid
@@ -37,10 +38,10 @@ from typing import Annotated, Any, Literal, Optional, Union
 
 from mcp.server.fastmcp import FastMCP
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
-    PlainSerializer,
     TypeAdapter,
     ValidationError,
 )
@@ -78,13 +79,28 @@ class CustomerPaymentAllocation(BaseModel):
 
 MAX_INVOICE_LINE_ITEMS = 100
 
+def _to_finite_float(value: Decimal) -> float:
+    """Convert an admitted number to the float it is stored as.
+
+    The check runs on the converted value: text such as "1e309" is a finite
+    Decimal but overflows to infinity as a float, and would then reach the
+    repository as an infinite quantity. Amounts the invoice columns can hold
+    (NUMERIC(12,2)) convert exactly to the cent, so nothing storable is lost.
+    """
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("number is too large to store")
+    return number
+
+
 # A finite number, or numeric text such as the "97.00" that approved commercial
-# billing lines store. Booleans, null, NaN and Infinity are rejected. Stored
-# back as float, which is what MCP callers have always stored.
+# billing lines store, that fits a finite float. Booleans, null, NaN, Infinity
+# and out-of-range values are rejected. Stored as float, which is what MCP
+# callers have always stored.
 LineItemNumber = Annotated[
     Decimal,
     Field(allow_inf_nan=False),
-    PlainSerializer(float, return_type=float),
+    AfterValidator(_to_finite_float),
 ]
 
 
