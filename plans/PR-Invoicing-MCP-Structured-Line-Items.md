@@ -67,7 +67,11 @@ schema, boundary-value and draft-writer cases the Review Contract names.
 ## Scope (this PR)
 
 Ownership lane: eom/invoicing-mcp
-Slice phase: Defect fix
+Slice phase: Functional validation
+
+Phase note: the invoicing flow is shipped; real November use showed the
+line-item edit path does not work through MCP, so this proves that path on
+representative inputs.
 
 1. `create_invoice.line_items` and `update_invoice.line_items` accept a JSON
    array of line-item objects (and, for existing callers, a JSON string of that
@@ -117,6 +121,12 @@ Slice phase: Defect fix
      settled by `test_draft_writer_create_accepts_array_keeps_its_rules`.
   10. Removing the admission call from `update_invoice` makes criterion 4's
       direct-path cases fail (mutation run recorded under Verification).
+  11. A generated matrix (field keys x value families x transport
+      containers x both tools, `itertools.product`) agrees on every case
+      with `_spec_oracle`, which restates the line-item spec without calling
+      the code under test: admitted lines are stored as the oracle predicts,
+      rejected lines never reach the repository -- settled by
+      `test_generated_admission_matches_the_line_item_spec`.
 - Reachability proof: real entrypoint `atlas_brain.mcp.invoicing_server.mcp`
   (`call_tool` / `list_tools`) in tests. After merge and deploy of
   `atlas-invoicing-mcp.service`, the live tool listing shows the array schema
@@ -151,8 +161,8 @@ Closure declaration:
 
 - Recognized line-item fields {description, quantity, unit_price, date}:
   CLOSED, ENUMERATED -- authored here from the readers of stored line items
-  (`InvoiceRepository` subtotal, `services/invoice_pdf.py`,
-  `templates/email/invoice.py`). Outside the set: any other key passes
+  (`InvoiceRepository` subtotal, `atlas_brain/services/invoice_pdf.py`,
+  `atlas_brain/templates/email/invoice.py`). Outside the set: any other key passes
   through unchanged. That is the safe side because stored lines are an open
   dict (`commercial_billing_approvals.py` writes `kind`; the PDF reads
   `flat_fee`, `discount`, `rate`), the repository computes totals only from
@@ -240,7 +250,10 @@ Run locally on 2026-12-05 with no database (fake repositories;
 - `pytest tests/test_invoicing_readonly_mcp.py tests/test_invoicing_readonly_oauth.py
   tests/test_invoicing_draft_writer_mcp.py tests/test_invoicing_draft_writer_oauth.py
   tests/test_invoicing_mcp_line_items.py tests/test_invoicing_approve_and_send_selection.py -q`
-  -> 163 passed, 24 skipped. The skips are the approve_and_send tests that
+  -> 163 passed, 24 skipped (before the generated matrix was added).
+- `pytest tests/test_invoicing_mcp_line_items.py -q` -> 532 passed, of which
+  416 are the generated matrix (20 admitted and 32 rejected key x value
+  pairs, each across four containers and two tools). The skips are the approve_and_send tests that
   need the receivables test database; CI runs them against its Postgres
   service.
 - Baseline: the new update tests copied onto unmodified `origin/main` ->
@@ -252,10 +265,12 @@ Run locally on 2026-12-05 with no database (fake repositories;
   except invalid JSON (the pass-through still rejects that), plus the
   double-encoded and bare-number text cases through MCP. The remaining
   MCP-path cases stay rejected by the typed signature, which is the second
-  half of the fix.
+  half of the fix. The same mutant fails 144 of the 416 generated cases.
 - `bash scripts/check_ascii_python.sh` -> exit 0.
-- `python scripts/check_guard_class_closure.py --base origin/main --strict`
-  -> "OK: no guard-shaped change without a property test."
+- `python scripts/check_guard_class_closure.py --base origin/main --strict`:
+  the first run passed only because nothing was committed yet; once
+  committed it flagged `invoicing_server.py` for lacking a generated test,
+  which criterion 11 adds. Re-run result is recorded in the PR body.
 - `tests/test_invoicing_mcp_line_items.py` is enrolled in
   `.github/workflows/atlas_invoicing_checks.yml` (triggers and the
   "invoicing MCP + OAuth surface tests" step) so CI runs it as a blocking
@@ -268,6 +283,6 @@ Run locally on 2026-12-05 with no database (fake repositories;
 | `.github/workflows/atlas_invoicing_checks.yml` | 3 |
 | `atlas_brain/mcp/invoicing_draft_writer_server.py` | 16 |
 | `atlas_brain/mcp/invoicing_server.py` | 105 |
-| `plans/PR-Invoicing-MCP-Structured-Line-Items.md` | 273 |
-| `tests/test_invoicing_mcp_line_items.py` | 289 |
-| **Total** | **686** |
+| `plans/PR-Invoicing-MCP-Structured-Line-Items.md` | 288 |
+| `tests/test_invoicing_mcp_line_items.py` | 359 |
+| **Total** | **771** |
