@@ -1,0 +1,220 @@
+# PR-Invoicing-MCP-Structured-Line-Items
+
+## Why this slice exists
+
+Operator request (2026-12-05, "Yes let's fix it"): line-item edits to EOM
+invoices must go through the invoicing MCP instead of side scripts.
+
+During October and November 2026 invoicing, every `update_invoice` call that
+carried `line_items` failed, so line-item edits were made by scripts that call
+`InvoiceRepository.update_invoice` directly. Recorded failures (session
+transcript, INV-2026-Oct-0542):
+
+- `line_items` sent as a JSON array: rejected at the MCP boundary with
+  `Input should be a valid string [type=string_type, input_type=list]`.
+- The same array double-encoded as a string: passed the boundary, then
+  `json.loads` produced a `str`, the repository iterated it, and the tool
+  returned `{"success": false, "error": "Internal error"}`.
+
+### Problem-derived contract
+
+- Root cause: `create_invoice` and `update_invoice` in
+  `atlas_brain/mcp/invoicing_server.py` declare `line_items` as `str` holding
+  JSON text. The published input schema therefore says "string", it cannot
+  describe the item shape, and clients that send structured JSON (Claude Code
+  turns a JSON-looking argument into an array) are rejected before the tool
+  runs. Inside the tool, `json.loads` is the only check, so any JSON value
+  that is not a list of objects (a string, an object, an item with a
+  non-numeric quantity) reaches the repository and surfaces as
+  "Internal error". This fixes the root: the parameter type at the MCP owner.
+- Correct fix must touch/change:
+  1. One typed line-item model and one admission function in
+     `invoicing_server.py`, used by both `create_invoice` and
+     `update_invoice`, so the published schema is an array of line-item
+     objects and every entry path (MCP array, MCP JSON string, direct Python
+     call such as the draft-writer's delegation) is validated by the same
+     decision before any repository call.
+  2. Rejected input returns a specific error and never reaches the repository.
+  3. Tests through the real FastMCP entrypoint (`mcp.call_tool`,
+     `mcp.list_tools`) with a fake repository.
+- Must not change: `InvoiceRepository` (`create`, `update_invoice`, amount
+  and subtotal recalculation); which line-item keys are stored (unrecognized
+  keys such as `date`, `kind`, `flat_fee`, `discount`, `rate` pass through
+  unchanged); sign of quantities and prices (credit lines with a negative
+  price stay allowed); omitted or `null` `line_items` on update leaves lines
+  unchanged; an empty list stays allowed; every other tool, the read-only
+  server, and the draft-writer server's own schema and stricter rules.
+
+## Scope (this PR)
+
+Ownership lane: eom/invoicing-mcp
+Slice phase: Defect fix
+
+1. `create_invoice.line_items` and `update_invoice.line_items` accept a JSON
+   array of line-item objects (and, for existing callers, a JSON string of that
+   array). The published schema declares the array and its item shape.
+2. One admission function validates every entry path; invalid input gets a
+   specific error and no write.
+3. Tests through `invoicing_server.mcp` with a fake repository prove both
+   sides of the admission boundary.
+
+### Review Contract
+
+- Acceptance criteria:
+  1. `mcp.list_tools()` publishes `line_items` for `create_invoice` and
+     `update_invoice` with an `array` branch whose items carry `description`,
+     `quantity`, `unit_price` and `date` -- settled by
+     `tests/test_invoicing_mcp_line_items.py::test_line_items_schema_is_an_array_of_objects`.
+  2. `mcp.call_tool("update_invoice", {"line_items": [...]})` with an array
+     reaches `repo.update_invoice` with the same items as plain dicts
+     (numbers as floats, `date` and unrecognized keys kept) and returns
+     `success: true` -- settled by `test_update_accepts_array`.
+  3. The JSON-string form of the same array, through MCP and through a direct
+     Python call, reaches the repository with identical items -- settled by
+     `test_update_accepts_json_string_and_direct_calls`.
+  4. Each rejected shape (item not an object; quantity or unit_price that is
+     boolean, null, non-numeric text, NaN or Infinity; non-string
+     description; double-encoded string; invalid JSON; a JSON value that is
+     not an array; 101 items) fails on every entry path and the fake
+     repository records no call -- settled by
+     `test_rejected_line_items_never_reach_the_repository` (parametrized over
+     shape x entry path).
+  5. A negative `unit_price` (credit line), 100 items, and an empty list are
+     admitted -- settled by `test_boundary_values_admitted`.
+  6. `update_invoice` with `line_items` omitted, `null` or `""` calls the
+     repository with `line_items=None` -- settled by
+     `test_update_without_line_items_leaves_lines_unchanged`.
+  7. `create_invoice` admits the array form and passes plain dicts to
+     `repo.create` -- settled by `test_create_accepts_array`.
+  8. `update_draft_invoice` (draft-writer server) still updates through its
+     string parameter -- settled by
+     `test_draft_writer_update_still_delegates`.
+  9. Removing the admission call from `update_invoice` makes criterion 4's
+     direct-path cases fail (mutation run recorded under Verification).
+- Reachability proof: real entrypoint `atlas_brain.mcp.invoicing_server.mcp`
+  (`call_tool` / `list_tools`) in tests. After merge and deploy of
+  `atlas-invoicing-mcp.service`, the live tool listing shows the array schema
+  (read-only check); the first live array edit is the next real draft change
+  (Kinder Morgan or FireFly November), not a synthetic write.
+- Affected surfaces: `atlas_brain/mcp/invoicing_server.py` (`create_invoice`,
+  `update_invoice`, new model and admission function); callers
+  `invoicing_draft_writer_server.update_draft_invoice` (delegates to
+  `update_invoice` with a string).
+- Risk areas: money-path admission (line items set invoice totals); backward
+  compatibility for string callers; error-shape change for over-limit input;
+  key preservation on round-trips of stored lines.
+- Reviewer rules triggered: R1, R2, R5.
+
+### Boundary-change enumeration
+
+- Boundary path/seam: `invoicing_server._admit_line_items` (new), called by
+  `create_invoice` and `update_invoice` before any repository call; FastMCP
+  argument validation from the typed signature in front of it.
+- Replaced-path behaviors: `json.loads(line_items)` plus the in-function
+  100-item check in both tools.
+- Guard-relevant fields: `quantity`, `unit_price` (finite numbers or numeric
+  text; they set the totals), `description` (string), `date` (string);
+  list length.
+- Caller x input shape: {MCP client, direct Python call} x {array of objects,
+  JSON string of that array, omitted/null/"" (update only), malformed shapes
+  in criterion 4}.
+
+Closure declaration:
+
+- Recognized line-item fields {description, quantity, unit_price, date}:
+  CLOSED, ENUMERATED -- authored here from the readers of stored line items
+  (`InvoiceRepository` subtotal, `services/invoice_pdf.py`,
+  `templates/email/invoice.py`). Outside the set: any other key passes
+  through unchanged. That is the safe side because stored lines are an open
+  dict (`commercial_billing_approvals.py` writes `kind`; the PDF reads
+  `flat_fee`, `discount`, `rate`), the repository computes totals only from
+  `quantity` and `unit_price`, and dropping keys would lose data on an edit.
+- Accepted transport shapes {array of objects, JSON string of an array,
+  omitted/null/"" on update}: CLOSED, ENUMERATED, authored here. Outside the
+  set: rejected with a specific error and no repository call (fail-closed on
+  the money path).
+
+### Deployed-config probing
+
+N/A - no env or config input; the admission rule has no configurable value.
+
+### Files touched
+
+- TODO: run `python scripts/sync_pr_plan.py plans/PR-Invoicing-MCP-Structured-Line-Items.md` after implementation.
+
+## Mechanism
+
+```python
+Money = Annotated[Decimal, Field(allow_inf_nan=False),
+                  PlainSerializer(float, return_type=float)]
+
+class InvoiceLineItemInput(BaseModel):
+    model_config = ConfigDict(extra="allow")   # keep date/kind/flat_fee/...
+    description: Optional[str] = None
+    quantity: Money = Decimal(1)
+    unit_price: Money = Decimal(0)
+    date: Optional[str] = None
+
+InvoiceLineItems = Annotated[list[InvoiceLineItemInput], Field(max_length=100)]
+
+def _admit_line_items(value) -> tuple[list[dict] | None, str | None]:
+    # str -> TypeAdapter.validate_json; list -> validate_python
+    # returns [item.model_dump(exclude_unset=True)] or a specific error
+```
+
+Both tools declare `line_items: Union[InvoiceLineItems, str]` (optional on
+update). FastMCP validates arrays against the model before the tool runs;
+inside, `_admit_line_items` re-validates whatever arrived (model instances,
+plain dicts from a direct call, or a JSON string) so direct Python callers
+get the same rule. `exclude_unset` keeps absent fields absent, so the
+repository's own defaults still apply. `Decimal` input accepts numbers and
+numeric text (stored commercial lines carry `"97.00"`) and rejects booleans,
+null, NaN and Infinity; it is serialized back to `float`, matching what MCP
+callers store today.
+
+## Intentional
+
+- The JSON-string form stays accepted: the draft-writer server passes its
+  string through, and existing clients may send strings. Same pattern as
+  `approve_and_send.invoice_ids`.
+- Over-limit arrays are now rejected by FastMCP at the boundary (a tool
+  error) instead of the in-function `success: false` message; the
+  `approve_and_send` boundary tests already use this shape.
+- No new restrictions on the full server: no sign rule, no required
+  description, empty list still allowed. Each would block a current use
+  (credit lines, existing drafts) without a demonstrated need.
+- No change to `InvoiceRepository`; the defect is at the MCP boundary.
+
+## Deferred
+
+- Draft-writer server (`invoicing_draft_writer_server.py`):
+  `create_draft_invoice` and `update_draft_invoice` still declare
+  `line_items: str`, and its update path skips the server's own
+  non-negative check. Follow-up issue to be filed when this PR opens: reuse
+  `InvoiceLineItemInput` there and apply its stricter policy on both paths.
+- Other MCP servers with JSON-text parameters (`mcp/b2b/write_intelligence.py`,
+  `corrections.py`, `scrape_targets.py`, `reports.py`, `products.py`):
+  same transport class, different owners. Listed in the same follow-up
+  issue.
+
+Parking predicate: findings outside the two `line_items` parameters of the
+full invoicing server are parked.
+Parked hardening: none.
+
+## Verification
+
+- Pending before push: `pytest tests/test_invoicing_mcp_line_items.py
+  tests/test_invoicing_draft_writer_mcp.py
+  tests/test_invoicing_approve_and_send_selection.py -q` (fake repositories
+  only; no live database), the mutation run in criterion 9,
+  `bash scripts/check_ascii_python.sh`, and
+  `python scripts/check_guard_class_closure.py --base origin/main --strict`.
+
+## Estimated diff size
+
+| File | LOC |
+|---|---:|
+| atlas_brain/mcp/invoicing_server.py | ~70 |
+| tests/test_invoicing_mcp_line_items.py | ~200 |
+| plans/PR-Invoicing-MCP-Structured-Line-Items.md | ~190 |
+| **Total** | **~460 (code + tests ~270)** |
