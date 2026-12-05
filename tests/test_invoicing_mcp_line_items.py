@@ -13,7 +13,10 @@ asked to write, so no database is touched.
 
 from __future__ import annotations
 
+import itertools
 import json
+import math
+from decimal import Decimal, InvalidOperation
 from uuid import uuid4
 
 import pytest
@@ -243,6 +246,73 @@ async def test_rejected_line_items_never_reach_the_repository(repo, tool, path, 
     assert result["error"] != "Internal error"
     assert repo.update_calls == []
     assert repo.create_calls == []
+
+
+# --- generated admission matrix -----------------------------------------------------
+#
+# Grammar axes: field keys x value families x transport containers x tools. The
+# verdict for every generated line comes from _spec_oracle, which restates the
+# line-item spec (numbers are finite numbers or numeric text; description and
+# date are text or null) without calling the code under test.
+
+VALUE_FAMILIES = {
+    "int": 3,
+    "float": 2.5,
+    "negative-float": -175.23,
+    "numeric-text": "97.00",
+    "exponent-text": "1e2",
+    "plain-text": "Office Cleaning",
+    "empty-text": "",
+    "bool": True,
+    "null": None,
+    "nan": float("nan"),
+    "infinity": float("inf"),
+    "list": [1],
+    "object": {"n": 1},
+}
+FIELD_KEYS = ("quantity", "unit_price", "description", "date")
+TRANSPORT_CONTAINERS = ("mcp-array", "mcp-json-text", "direct-array", "direct-json-text")
+_OK_STORED = {"description": "Office Cleaning", "quantity": 1.0, "unit_price": 97.0}
+
+
+def _spec_oracle(key: str, value) -> tuple[bool, object]:
+    """Spec-derived verdict for one field: (admitted, value as stored)."""
+    if key in ("quantity", "unit_price"):
+        if isinstance(value, bool) or value is None:
+            return False, None
+        if isinstance(value, (int, float)):
+            return math.isfinite(value), float(value)
+        if isinstance(value, str):
+            try:
+                number = Decimal(value)
+            except InvalidOperation:
+                return False, None
+            return number.is_finite(), float(number)
+        return False, None
+    if value is None or isinstance(value, str):
+        return True, value
+    return False, None
+
+
+@pytest.mark.parametrize(
+    "tool, key, family, container",
+    list(itertools.product(("update_invoice", "create_invoice"), FIELD_KEYS, VALUE_FAMILIES, TRANSPORT_CONTAINERS)),
+)
+async def test_generated_admission_matches_the_line_item_spec(repo, tool, key, family, container):
+    value = VALUE_FAMILIES[family]
+    admitted, stored = _spec_oracle(key, value)
+    path, form = container.split("-", 1)
+    line = {**_OK, key: value}
+    line_items = [line] if form == "array" else json.dumps([line])
+
+    result = await _call(path, tool, line_items)
+
+    assert result["success"] is admitted, result
+    calls = repo.update_calls if tool == "update_invoice" else repo.create_calls
+    if admitted:
+        assert [c["line_items"] for c in calls] == [[{**_OK_STORED, key: stored}]]
+    else:
+        assert repo.update_calls == [] and repo.create_calls == []
 
 
 # --- the draft-writer server ----------------------------------------------------------
