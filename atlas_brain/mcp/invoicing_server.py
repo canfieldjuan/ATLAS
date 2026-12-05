@@ -36,7 +36,14 @@ from decimal import Decimal
 from typing import Annotated, Any, Literal, Optional, Union
 
 from mcp.server.fastmcp import FastMCP
-from pydantic import BaseModel, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PlainSerializer,
+    TypeAdapter,
+    ValidationError,
+)
 
 logger = logging.getLogger("atlas.mcp.invoicing")
 
@@ -67,6 +74,67 @@ class CustomerPaymentAllocation(BaseModel):
 
     invoice_id: str = Field(min_length=1)
     amount_cents: PositiveCents
+
+
+MAX_INVOICE_LINE_ITEMS = 100
+
+# A finite number, or numeric text such as the "97.00" that approved commercial
+# billing lines store. Booleans, null, NaN and Infinity are rejected. Stored
+# back as float, which is what MCP callers have always stored.
+LineItemNumber = Annotated[
+    Decimal,
+    Field(allow_inf_nan=False),
+    PlainSerializer(float, return_type=float),
+]
+
+
+class InvoiceLineItemInput(BaseModel):
+    """One invoice line as create_invoice and update_invoice accept it.
+
+    Only the fields the repository, PDF and email read for totals and dates
+    are typed. Any other key (kind, flat_fee, discount, rate, ...) is kept
+    as given: stored line items are an open dict, and an edit that dropped
+    those keys would lose data.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    description: Optional[str] = None
+    quantity: LineItemNumber = Decimal(1)
+    unit_price: LineItemNumber = Decimal(0)
+    date: Optional[str] = None
+
+
+InvoiceLineItems = Annotated[
+    list[InvoiceLineItemInput], Field(max_length=MAX_INVOICE_LINE_ITEMS)
+]
+_LINE_ITEMS_ADAPTER = TypeAdapter(InvoiceLineItems)
+
+
+def _admit_line_items(value: Any) -> tuple[Optional[list[dict]], Optional[str]]:
+    """The single admission decision for line_items on every entry path.
+
+    FastMCP already validates an array against InvoiceLineItems, but a JSON
+    string and a direct Python call (the draft-writer server delegates here
+    with its string) arrive unvalidated, so everything is validated again.
+    Returns (items, None) or (None, error); items are plain dicts holding only
+    the keys the caller sent, so the repository's own defaults still apply.
+    """
+    try:
+        if isinstance(value, str):
+            items = _LINE_ITEMS_ADAPTER.validate_json(value)
+        else:
+            items = _LINE_ITEMS_ADAPTER.validate_python(value)
+    except ValidationError as exc:
+        problems = []
+        for error in exc.errors(include_url=False)[:3]:
+            where = "".join(
+                f"[{part}]" if isinstance(part, int) else f".{part}"
+                for part in error["loc"]
+            )
+            problems.append(f"line_items{where}: {error['msg']}")
+        return None, "Invalid line_items: " + "; ".join(problems)
+    return [item.model_dump(exclude_unset=True) for item in items], None
 
 
 @asynccontextmanager
@@ -214,7 +282,7 @@ async def _log_crm(contact_id: Optional[str], interaction_type: str, summary: st
 @mcp.tool()
 async def create_invoice(
     customer_name: str,
-    line_items: str,
+    line_items: Union[InvoiceLineItems, str],
     due_days: int = 30,
     contact_id: Optional[str] = None,
     customer_email: Optional[str] = None,
@@ -231,7 +299,9 @@ async def create_invoice(
     """
     Create a new invoice.
 
-    line_items: JSON array of [{description, quantity, unit_price}]
+    line_items: array of {description, quantity, unit_price, date?} objects
+                (or the same array as a JSON string); at most 100 lines.
+                Other keys on a line are kept as given.
     due_days: days from today until due (default 30)
     contact_id: UUID of CRM contact (auto-resolved from phone/email if omitted)
     tax_rate: decimal tax rate (e.g. 0.0825 for 8.25%)
@@ -241,13 +311,9 @@ async def create_invoice(
     if not customer_name or not customer_name.strip():
         return json.dumps({"success": False, "error": "customer_name is required"})
 
-    try:
-        items = json.loads(line_items) if isinstance(line_items, str) else line_items
-    except json.JSONDecodeError:
-        return json.dumps({"success": False, "error": "Invalid line_items JSON"})
-
-    if isinstance(items, list) and len(items) > 100:
-        return json.dumps({"success": False, "error": "Max 100 line items per invoice"})
+    items, items_error = _admit_line_items(line_items)
+    if items_error:
+        return json.dumps({"success": False, "error": items_error})
 
     # Resolve contact
     resolved_contact = await _resolve_contact_id(contact_id, customer_phone, customer_email)
@@ -357,7 +423,7 @@ async def list_invoices(
 @mcp.tool()
 async def update_invoice(
     invoice_id: str,
-    line_items: Optional[str] = None,
+    line_items: Optional[Union[InvoiceLineItems, str]] = None,
     due_date: Optional[str] = None,
     notes: Optional[str] = None,
     tax_rate: Optional[float] = None,
@@ -368,18 +434,19 @@ async def update_invoice(
     """
     Edit a draft invoice. Only draft invoices can be modified.
 
-    line_items: JSON array of [{description, quantity, unit_price}]
+    line_items: array of {description, quantity, unit_price, date?} objects
+                (or the same array as a JSON string) that REPLACES every
+                line; at most 100. Other keys on a line are kept as given.
+                Omit it (or pass null or "") to leave the lines unchanged.
     due_date: ISO date string (YYYY-MM-DD)
     invoice_for: description of what the invoice covers
     contact_name: name of the contact person at the customer
     """
-    try:
-        items = json.loads(line_items) if line_items else None
-    except json.JSONDecodeError:
-        return json.dumps({"success": False, "error": "Invalid line_items JSON"})
-
-    if isinstance(items, list) and len(items) > 100:
-        return json.dumps({"success": False, "error": "Max 100 line items per invoice"})
+    items: Optional[list[dict]] = None
+    if line_items is not None and line_items != "":
+        items, items_error = _admit_line_items(line_items)
+        if items_error:
+            return json.dumps({"success": False, "error": items_error})
 
     dd = date.fromisoformat(due_date) if due_date else None
     if tax_rate is not None:
