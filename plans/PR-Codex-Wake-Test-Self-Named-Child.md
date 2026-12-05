@@ -51,13 +51,22 @@ Ownership lane: dev-workflow/codex-wake-resume
 Slice phase: Robust testing
 
 1. `test_scan_finds_a_child_whose_name_contains_the_delimiter` starts a
-   Python child that writes `worker) hidden` to `/proc/self/comm`, reports
+   Python child that writes `work) two more` to `/proc/self/comm`, reports
    ready on stdout, and blocks in `signal.pause()` until the test kills it.
    The copied `sleep` binary and both of its skip paths are removed.
 2. The test asserts its own premise before scanning: the child's
-   `/proc/<pid>/comm` is exactly `worker) hidden`, and its stat line
-   contains `(worker) hidden) `. A host where that does not hold fails
+   `/proc/<pid>/comm` is exactly `work) two more`, and its stat line
+   contains `(work) two more) `. A host where that does not hold fails
    loudly instead of skipping.
+3. The name has two words after the delimiter. With the old one-word name
+   (`worker) hidden`), a first-`")"` parse reads the parent pid where the
+   group id belongs. The parent is the test runner, so that misparse still
+   finds the child whenever the runner leads its own process group, and the
+   test cannot catch the bug it exists for. Found while verifying this
+   slice: under that misparse the old name passes when pytest is a group
+   leader (it is in a Claude Code Bash command, and under `setsid`). With
+   two words, the misparse reads the state letter there, which is never a
+   group id, so the misparse fails the test in every process-group layout.
 
 ### Review Contract
 
@@ -67,11 +76,14 @@ Slice phase: Robust testing
      `tests/test_codex_wake_run.py`: no `shutil.which`, no `shutil.copy`.
   2. The child is alive and named before the scan. Settled by the test's
      own assertions: `ready` received on stdout, `/proc/<pid>/comm` equals
-     `worker) hidden`, and the stat line contains `(worker) hidden) `.
-  3. The test still catches the parser bug it was written for. Settled by
-     a local mutation: `_pgid_of` replaced with a first-`")"` parse through
-     a pytest plugin makes this test fail, and the unmodified parser passes
-     (Verification).
+     `work) two more`, and the stat line contains `(work) two more) `.
+  3. The test catches the parser bug it was written for whether or not the
+     test runner leads its process group. Settled by a local mutation:
+     `_pgid_of` replaced with a first-`")"` parse through a pytest plugin
+     makes this test fail with pytest as a group leader and with pytest as
+     a non-leader child, and the unmodified parser passes in both layouts
+     (Verification). The old name's mutant result in the leader layout is
+     recorded there too.
   4. The test passes on the current CI runner image (ubuntu-26.04). Settled
      by this PR's own `unit-gate` run (selected file) and
      `codex_wake_bridge_checks` run (path trigger on this test file).
@@ -106,7 +118,7 @@ N/A - no guard/config boundary change.
 
 ## Mechanism
 
-The child is `sys.executable -c <code> "worker) hidden"`, started with
+The child is `sys.executable -c <code> "work) two more"`, started with
 `stdout=PIPE` and no new session, so it stays in the test's process group.
 It writes its argument to `/proc/self/comm`. The kernel then reports that
 name as the comm of the process, which is what `/proc/<pid>/stat` puts in
