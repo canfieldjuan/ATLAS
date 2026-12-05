@@ -107,7 +107,8 @@ representative inputs.
      `test_update_stores_admitted_lines[mcp-json-text, direct-json-text]` (db)
      and `test_admission_returns_plain_dicts`.
   4. Each rejected shape (item not an object; quantity or unit_price that is
-     boolean, null, non-numeric text, NaN or Infinity; non-string
+     boolean, null, non-numeric text, NaN, Infinity, or out of float range
+     such as `"1e309"`; non-string
      description; double-encoded string; invalid JSON; a JSON value that is
      not an array; 101 items) is rejected by the admission function and by
      both tools on both entry paths with the admission error, before any
@@ -140,7 +141,10 @@ representative inputs.
       function) and `test_generated_matrix_end_to_end` (db: both tools
       through MCP; admitted lines stored as the oracle predicts, rejected
       ones leave stored lines and the invoice count unchanged).
-  12. The tests replace no first-party code (no `monkeypatch.setattr` or
+  12. The largest finite float is admitted exactly and the next decimal
+      step past it is rejected, for both number fields and both forms --
+      settled by `test_float_range_boundary`.
+  13. The tests replace no first-party code (no `monkeypatch.setattr` or
       `patch`), so the `atlas-brain-mcp` maturity ratchet stays at its
       baseline -- settled by the "Maturity sweep ratchet (atlas-brain-mcp)"
       CI check.
@@ -210,7 +214,7 @@ N/A - no env or config input; the admission rule has no configurable value.
 
 ```python
 Money = Annotated[Decimal, Field(allow_inf_nan=False),
-                  PlainSerializer(float, return_type=float)]
+                  AfterValidator(_to_finite_float)]   # float(value), finite or reject
 
 class InvoiceLineItemInput(BaseModel):
     model_config = ConfigDict(extra="allow")   # keep date/kind/flat_fee/...
@@ -233,8 +237,10 @@ plain dicts from a direct call, or a JSON string) so direct Python callers
 get the same rule. `exclude_unset` keeps absent fields absent, so the
 repository's own defaults still apply. `Decimal` input accepts numbers and
 numeric text (stored commercial lines carry `"97.00"`) and rejects booleans,
-null, NaN and Infinity; it is serialized back to `float`, matching what MCP
-callers store today.
+null, NaN and Infinity; it is then converted to the `float` it is stored as
+(matching what MCP callers store today) and rejected if that conversion is not
+finite (`"1e309"` is a finite Decimal but an infinite float). Amounts the
+invoice columns can hold convert exactly to the cent.
 
 ## Intentional
 
@@ -260,6 +266,11 @@ callers store today.
   own non-negative and description rules (it delegates to `update_invoice`,
   which allows credits). That is a policy gap, not this transport defect;
   tracked in issue 2556.
+- Invoice totals outside the `NUMERIC(12,2)` columns (a line product or
+  subtotal of 10^10 or more, including after tax) fail the database write
+  as "Internal error" for every caller, on main as well. The repository
+  computes those totals, so it owns a specific range error; tracked in issue
+  2556. This slice only guarantees each admitted number is a finite float.
 - Other MCP servers with JSON-text parameters (`mcp/b2b/write_intelligence.py`,
   `corrections.py`, `scrape_targets.py`, `reports.py`, `products.py`):
   same transport class, different owners. Any declared `Optional[str]` is
@@ -278,18 +289,18 @@ separate from the live database), passed as
 schema there.
 
 - `pytest tests/test_invoicing_mcp_line_items.py -q` without the database
-  -> 228 passed, 225 skipped (the db tests).
-- Same file with the throwaway database -> 453 passed.
+  -> 264 passed, 289 skipped (the db tests).
+- Same file with the throwaway database -> 553 passed.
 - `pytest tests/test_invoicing_readonly_mcp.py tests/test_invoicing_readonly_oauth.py
   tests/test_invoicing_draft_writer_mcp.py tests/test_invoicing_draft_writer_oauth.py
   tests/test_invoicing_mcp_line_items.py tests/test_invoicing_approve_and_send_selection.py -q`
-  with the throwaway database -> 524 passed.
+  with the throwaway database -> 624 passed.
 - Baseline: the first version of these update tests, copied onto unmodified
   `origin/main` -> 6 failed (`update_invoice` with an array, with JSON text
   through MCP, and through direct calls; `update_draft_invoice` with an
   array and with JSON text), confirming the defect.
 - Mutation (criterion 10): `_admit_line_items` replaced by a pass-through
-  through a pytest plugin, throwaway database -> 146 failed, 307 passed.
+  through a pytest plugin, throwaway database -> 170 failed, 383 passed.
   The cases that still pass are the admitted ones and MCP-path rejections
   that the typed signature itself refuses (the second half of the fix).
 - `python scripts/maturity_sweep.py atlas_brain/mcp --tests-root tests
@@ -312,7 +323,7 @@ schema there.
 |---|---:|
 | `.github/workflows/atlas_invoicing_checks.yml` | 3 |
 | `atlas_brain/mcp/invoicing_draft_writer_server.py` | 16 |
-| `atlas_brain/mcp/invoicing_server.py` | 105 |
-| `plans/PR-Invoicing-MCP-Structured-Line-Items.md` | 318 |
-| `tests/test_invoicing_mcp_line_items.py` | 465 |
-| **Total** | **907** |
+| `atlas_brain/mcp/invoicing_server.py` | 121 |
+| `plans/PR-Invoicing-MCP-Structured-Line-Items.md` | 329 |
+| `tests/test_invoicing_mcp_line_items.py` | 484 |
+| **Total** | **953** |
