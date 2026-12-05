@@ -16,6 +16,11 @@ transcript, INV-2026-Oct-0542):
   `json.loads` produced a `str`, the repository iterated it, and the tool
   returned `{"success": false, "error": "Internal error"}`.
 
+Diff budget: the total is over the 400-line soft cap because of this plan and
+the test matrix. Production code is about 120 lines across the two servers;
+the tests are one parametrized matrix (shape x entry path x tool) plus the
+schema, boundary-value and draft-writer cases the Review Contract names.
+
 ### Problem-derived contract
 
 - Root cause: `create_invoice` and `update_invoice` in
@@ -72,7 +77,8 @@ Slice phase: Defect fix
 3. The draft-writer server's two line-item tools accept the same array form,
    so its update tool can change line items through MCP again.
 4. Tests through both servers' `mcp` objects with a fake repository prove
-   both sides of the admission boundary.
+   both sides of the admission boundary, enrolled in the invoicing CI
+   workflow.
 
 ### Review Contract
 
@@ -162,7 +168,11 @@ N/A - no env or config input; the admission rule has no configurable value.
 
 ### Files touched
 
-- TODO: run `python scripts/sync_pr_plan.py plans/PR-Invoicing-MCP-Structured-Line-Items.md` after implementation.
+- `.github/workflows/atlas_invoicing_checks.yml`
+- `atlas_brain/mcp/invoicing_draft_writer_server.py`
+- `atlas_brain/mcp/invoicing_server.py`
+- `plans/PR-Invoicing-MCP-Structured-Line-Items.md`
+- `tests/test_invoicing_mcp_line_items.py`
 
 ## Mechanism
 
@@ -224,19 +234,40 @@ Parked hardening: none.
 
 ## Verification
 
-- Pending before push: `pytest tests/test_invoicing_mcp_line_items.py
-  tests/test_invoicing_draft_writer_mcp.py
-  tests/test_invoicing_approve_and_send_selection.py -q` (fake repositories
-  only; no live database), the mutation run in criterion 10,
-  `bash scripts/check_ascii_python.sh`, and
-  `python scripts/check_guard_class_closure.py --base origin/main --strict`.
+Run locally on 2026-12-05 with no database (fake repositories;
+`ATLAS_RECEIVABLES_TEST_DATABASE_URL` unset):
+
+- `pytest tests/test_invoicing_readonly_mcp.py tests/test_invoicing_readonly_oauth.py
+  tests/test_invoicing_draft_writer_mcp.py tests/test_invoicing_draft_writer_oauth.py
+  tests/test_invoicing_mcp_line_items.py tests/test_invoicing_approve_and_send_selection.py -q`
+  -> 163 passed, 24 skipped. The skips are the approve_and_send tests that
+  need the receivables test database; CI runs them against its Postgres
+  service.
+- Baseline: the new update tests copied onto unmodified `origin/main` ->
+  6 failed (`update_invoice` with an array, with JSON text through MCP, and
+  through direct calls; `update_draft_invoice` with an array and with JSON
+  text), confirming the defect.
+- Mutation (criterion 10): `_admit_line_items` replaced by a pass-through
+  through a pytest plugin -> 48 rejection cases fail: every direct-path case
+  except invalid JSON (the pass-through still rejects that), plus the
+  double-encoded and bare-number text cases through MCP. The remaining
+  MCP-path cases stay rejected by the typed signature, which is the second
+  half of the fix.
+- `bash scripts/check_ascii_python.sh` -> exit 0.
+- `python scripts/check_guard_class_closure.py --base origin/main --strict`
+  -> "OK: no guard-shaped change without a property test."
+- `tests/test_invoicing_mcp_line_items.py` is enrolled in
+  `.github/workflows/atlas_invoicing_checks.yml` (triggers and the
+  "invoicing MCP + OAuth surface tests" step) so CI runs it as a blocking
+  check.
 
 ## Estimated diff size
 
 | File | LOC |
 |---|---:|
-| atlas_brain/mcp/invoicing_server.py | ~90 |
-| atlas_brain/mcp/invoicing_draft_writer_server.py | ~10 |
-| tests/test_invoicing_mcp_line_items.py | ~260 |
-| plans/PR-Invoicing-MCP-Structured-Line-Items.md | ~210 |
-| **Total** | **~570 (code + tests ~360)** |
+| `.github/workflows/atlas_invoicing_checks.yml` | 3 |
+| `atlas_brain/mcp/invoicing_draft_writer_server.py` | 16 |
+| `atlas_brain/mcp/invoicing_server.py` | 105 |
+| `plans/PR-Invoicing-MCP-Structured-Line-Items.md` | 273 |
+| `tests/test_invoicing_mcp_line_items.py` | 289 |
+| **Total** | **686** |
