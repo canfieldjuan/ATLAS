@@ -53,7 +53,10 @@ schema, boundary-value and draft-writer cases the Review Contract names.
      delegating to `update_invoice` (which admits it); create keeps its own
      stricter validator (`_parse_line_items`), fed plain dicts.
   4. Tests through the real FastMCP entrypoints (`mcp.call_tool`,
-     `mcp.list_tools`) of both servers with a fake repository.
+     `mcp.list_tools`) of both servers with nothing replaced: no-database
+     unit tests for the schema, the admission function and rejections, and
+     integration tests against the real `InvoiceRepository` on a throwaway
+     schema for what gets stored.
 - Must not change: `InvoiceRepository` (`create`, `update_invoice`, amount
   and subtotal recalculation); which line-item keys are stored (unrecognized
   keys such as `date`, `kind`, `flat_fee`, `discount`, `rate` pass through
@@ -80,9 +83,10 @@ representative inputs.
    specific error and no write.
 3. The draft-writer server's two line-item tools accept the same array form,
    so its update tool can change line items through MCP again.
-4. Tests through both servers' `mcp` objects with a fake repository prove
-   both sides of the admission boundary, enrolled in the invoicing CI
-   workflow.
+4. Tests through both servers' `mcp` objects, with no fakes, prove both
+   sides of the admission boundary: unit tests need no database, and the
+   stored-line tests run against the real repository on a throwaway schema.
+   Enrolled in the invoicing CI workflow, which provides that database.
 
 ### Review Contract
 
@@ -91,44 +95,58 @@ representative inputs.
      `update_invoice` with an `array` branch whose items carry `description`,
      `quantity`, `unit_price` and `date` -- settled by
      `tests/test_invoicing_mcp_line_items.py::test_line_items_schema_is_an_array_of_objects`.
-  2. `mcp.call_tool("update_invoice", {"line_items": [...]})` with an array
-     reaches `repo.update_invoice` with the same items as plain dicts
-     (numbers as floats, `date` and unrecognized keys kept) and returns
-     `success: true` -- settled by `test_update_accepts_array`.
-  3. The JSON-string form of the same array, through MCP and through a direct
-     Python call, reaches the repository with identical items -- settled by
-     `test_update_accepts_json_string_and_direct_calls`.
+  All tests below are in `tests/test_invoicing_mcp_line_items.py`; the
+  ones marked (db) are `integration` tests on a throwaway schema.
+  2. `update_invoice` with an array, through MCP and through a direct call,
+     stores the lines with numbers as floats, `date` and unrecognized keys
+     kept, an omitted quantity left omitted, and `amount` computed by the
+     repository -- settled by `test_update_stores_admitted_lines[mcp-array,
+     direct-array]` (db).
+  3. The JSON-text form of the same array stores identical lines through MCP
+     and through a direct call -- settled by
+     `test_update_stores_admitted_lines[mcp-json-text, direct-json-text]` (db)
+     and `test_admission_returns_plain_dicts`.
   4. Each rejected shape (item not an object; quantity or unit_price that is
      boolean, null, non-numeric text, NaN or Infinity; non-string
      description; double-encoded string; invalid JSON; a JSON value that is
-     not an array; 101 items) fails on every entry path and the fake
-     repository records no call -- settled by
-     `test_rejected_line_items_never_reach_the_repository` (parametrized over
-     shape x entry path).
+     not an array; 101 items) is rejected by the admission function and by
+     both tools on both entry paths with the admission error, before any
+     repository access -- settled by `test_admission_rejects` and
+     `test_rejected_line_items_stop_before_the_repository` (no database:
+     reaching the repository could only fail as "Internal error").
   5. A negative `unit_price` (credit line), 100 items, and an empty list are
-     admitted -- settled by `test_boundary_values_admitted`.
-  6. `update_invoice` with `line_items` omitted, `null` or `""` calls the
-     repository with `line_items=None` -- settled by
-     `test_update_without_line_items_leaves_lines_unchanged`.
-  7. `create_invoice` admits the array form and passes plain dicts to
-     `repo.create` -- settled by `test_create_accepts_array`.
+     admitted and stored with the matching total -- settled by
+     `test_boundary_values_admitted` and `test_boundary_values_stored` (db).
+  6. `update_invoice` with `line_items` omitted, `null` or `""` leaves the
+     stored lines unchanged while other fields update -- settled by
+     `test_update_without_line_items_leaves_lines_unchanged` (db).
+  7. `create_invoice` with an array stores the admitted lines -- settled by
+     `test_create_stores_admitted_lines` (db).
   8. `draft_writer.mcp.call_tool("update_draft_invoice", ...)` with
-     `line_items` as an array or as JSON text reaches `repo.update_invoice`
-     with plain dicts (both are rejected on main) -- settled by
-     `test_draft_writer_update_accepts_array_and_text`.
+     `line_items` as an array or as JSON text stores the lines (both are
+     rejected on main) -- settled by
+     `test_draft_writer_update_stores_array_and_text` (db).
   9. `draft_writer.mcp.call_tool("create_draft_invoice", ...)` with an array
-     reaches `repo.create`, and a negative price is still rejected there --
-     settled by `test_draft_writer_create_accepts_array_keeps_its_rules`.
-  10. Removing the admission call from `update_invoice` makes criterion 4's
-      direct-path cases fail (mutation run recorded under Verification).
+     stores the lines, and a negative price is still rejected there with no
+     invoice created -- settled by
+     `test_draft_writer_create_stores_array_and_keeps_its_rules` (db).
+  10. Removing the admission call makes criterion 4's cases fail (mutation
+      run recorded under Verification).
   11. A generated matrix (field keys x value families x transport
-      containers x both tools, `itertools.product`) agrees on every case
-      with `_spec_oracle`, which restates the line-item spec without calling
-      the code under test: admitted lines are stored as the oracle predicts,
-      rejected lines never reach the repository -- settled by
-      `test_generated_admission_matches_the_line_item_spec`.
-- Reachability proof: real entrypoint `atlas_brain.mcp.invoicing_server.mcp`
-  (`call_tool` / `list_tools`) in tests. After merge and deploy of
+      containers, `itertools.product`) agrees on every case with
+      `_spec_oracle`, which restates the line-item spec without calling the
+      code under test -- settled by
+      `test_generated_admission_matches_the_line_item_spec` (admission
+      function) and `test_generated_matrix_end_to_end` (db: both tools
+      through MCP; admitted lines stored as the oracle predicts, rejected
+      ones leave stored lines and the invoice count unchanged).
+  12. The tests replace no first-party code (no `monkeypatch.setattr` or
+      `patch`), so the `atlas-brain-mcp` maturity ratchet stays at its
+      baseline -- settled by the "Maturity sweep ratchet (atlas-brain-mcp)"
+      CI check.
+- Reachability proof: real entrypoints `invoicing_server.mcp` and
+  `invoicing_draft_writer_server.mcp` (`call_tool` / `list_tools`) writing
+  through the real `InvoiceRepository` in the (db) tests. After merge and deploy of
   `atlas-invoicing-mcp.service`, the live tool listing shows the array schema
   (read-only check); the first live array edit is the next real draft change
   (Kinder Morgan or FireFly November), not a synthetic write.
@@ -230,17 +248,22 @@ callers store today.
   description, empty list still allowed. Each would block a current use
   (credit lines, existing drafts) without a demonstrated need.
 - No change to `InvoiceRepository`; the defect is at the MCP boundary.
+- The tests replace no first-party code. A first version used fake
+  repositories via `monkeypatch.setattr`; the maturity ratchet counted them
+  as new internal mocks. Admission and rejection need no database, and stored
+  lines are checked against the real repository on a throwaway schema, which
+  is also the stronger proof.
 
 ## Deferred
 
 - Draft-writer server: `update_draft_invoice` does not apply the server's
   own non-negative and description rules (it delegates to `update_invoice`,
   which allows credits). That is a policy gap, not this transport defect;
-  follow-up issue to be filed when this PR opens.
+  tracked in issue 2556.
 - Other MCP servers with JSON-text parameters (`mcp/b2b/write_intelligence.py`,
   `corrections.py`, `scrape_targets.py`, `reports.py`, `products.py`):
   same transport class, different owners. Any declared `Optional[str]` is
-  hit by the same FastMCP pre-parse. Listed in the same follow-up issue.
+  hit by the same FastMCP pre-parse. Also tracked in issue 2556.
 
 Parking predicate: findings outside the two `line_items` parameters of the
 full invoicing server are parked.
@@ -248,37 +271,40 @@ Parked hardening: none.
 
 ## Verification
 
-Run locally on 2026-12-05 with no database (fake repositories;
-`ATLAS_RECEIVABLES_TEST_DATABASE_URL` unset):
+Run locally on 2026-12-05. Database tests used a throwaway PostgreSQL 16
+cluster started with `initdb` in a temporary directory (127.0.0.1:55439,
+separate from the live database), passed as
+`ATLAS_RECEIVABLES_TEST_DATABASE_URL`; each test builds and drops its own
+schema there.
 
+- `pytest tests/test_invoicing_mcp_line_items.py -q` without the database
+  -> 228 passed, 225 skipped (the db tests).
+- Same file with the throwaway database -> 453 passed.
 - `pytest tests/test_invoicing_readonly_mcp.py tests/test_invoicing_readonly_oauth.py
   tests/test_invoicing_draft_writer_mcp.py tests/test_invoicing_draft_writer_oauth.py
   tests/test_invoicing_mcp_line_items.py tests/test_invoicing_approve_and_send_selection.py -q`
-  -> 163 passed, 24 skipped (before the generated matrix was added).
-- `pytest tests/test_invoicing_mcp_line_items.py -q` -> 532 passed, of which
-  416 are the generated matrix (20 admitted and 32 rejected key x value
-  pairs, each across four containers and two tools). The skips are the approve_and_send tests that
-  need the receivables test database; CI runs them against its Postgres
-  service.
-- Baseline: the new update tests copied onto unmodified `origin/main` ->
-  6 failed (`update_invoice` with an array, with JSON text through MCP, and
-  through direct calls; `update_draft_invoice` with an array and with JSON
-  text), confirming the defect.
+  with the throwaway database -> 524 passed.
+- Baseline: the first version of these update tests, copied onto unmodified
+  `origin/main` -> 6 failed (`update_invoice` with an array, with JSON text
+  through MCP, and through direct calls; `update_draft_invoice` with an
+  array and with JSON text), confirming the defect.
 - Mutation (criterion 10): `_admit_line_items` replaced by a pass-through
-  through a pytest plugin -> 48 rejection cases fail: every direct-path case
-  except invalid JSON (the pass-through still rejects that), plus the
-  double-encoded and bare-number text cases through MCP. The remaining
-  MCP-path cases stay rejected by the typed signature, which is the second
-  half of the fix. The same mutant fails 144 of the 416 generated cases.
+  through a pytest plugin, throwaway database -> 146 failed, 307 passed.
+  The cases that still pass are the admitted ones and MCP-path rejections
+  that the typed signature itself refuses (the second half of the fix).
+- `python scripts/maturity_sweep.py atlas_brain/mcp --tests-root tests
+  --baseline tests/maturity_sweep/baseline_atlas_brain_mcp.json --min-score 8
+  --sensitive-glob '**/*'` -> "ratchet gate passed: no new brittleness above
+  baseline" (the first push failed it with fake-repository tests; see
+  Intentional).
+- `python scripts/check_guard_class_closure.py --base origin/main --strict`
+  on the committed branch -> "OK: no guard-shaped change without a property
+  test."
 - `bash scripts/check_ascii_python.sh` -> exit 0.
-- `python scripts/check_guard_class_closure.py --base origin/main --strict`:
-  the first run passed only because nothing was committed yet; once
-  committed it flagged `invoicing_server.py` for lacking a generated test,
-  which criterion 11 adds. Re-run result is recorded in the PR body.
 - `tests/test_invoicing_mcp_line_items.py` is enrolled in
   `.github/workflows/atlas_invoicing_checks.yml` (triggers and the
-  "invoicing MCP + OAuth surface tests" step) so CI runs it as a blocking
-  check.
+  "invoicing MCP + OAuth surface tests" step, whose job provides the
+  receivables test database) so CI runs the db tests as blocking checks.
 
 ## Estimated diff size
 
@@ -287,6 +313,6 @@ Run locally on 2026-12-05 with no database (fake repositories;
 | `.github/workflows/atlas_invoicing_checks.yml` | 3 |
 | `atlas_brain/mcp/invoicing_draft_writer_server.py` | 16 |
 | `atlas_brain/mcp/invoicing_server.py` | 105 |
-| `plans/PR-Invoicing-MCP-Structured-Line-Items.md` | 292 |
-| `tests/test_invoicing_mcp_line_items.py` | 359 |
-| **Total** | **775** |
+| `plans/PR-Invoicing-MCP-Structured-Line-Items.md` | 318 |
+| `tests/test_invoicing_mcp_line_items.py` | 465 |
+| **Total** | **907** |
