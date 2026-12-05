@@ -5,7 +5,6 @@ import fcntl
 import importlib.util
 import json
 import os
-import shutil
 from pathlib import Path
 import stat
 import subprocess
@@ -1047,31 +1046,51 @@ def test_pgid_of_parses_every_comm_shape(
     assert runner._pgid_of(stat_line) == expected
 
 
-def test_scan_finds_a_child_whose_name_contains_the_delimiter(
-    tmp_path: Path,
-) -> None:
+_SELF_NAMING_CHILD = """\
+import signal
+import sys
+
+with open("/proc/self/comm", "w", encoding="utf-8") as handle:
+    handle.write(sys.argv[1])
+print("ready", flush=True)
+signal.pause()
+"""
+
+
+def test_scan_finds_a_child_whose_name_contains_the_delimiter() -> None:
     """The parser bug, driven through a real process rather than a fixture.
 
-    A process named "worker) hidden" stays in the group. If its stat line is
+    A process named "work) two more" stays in the group. If its stat line is
     mis-parsed it vanishes from the scan, and the drain then reports an empty
     group and releases the lock while it is still running.
     """
-    # comm comes from the executable name, capped at 15 characters, so this
-    # copies a real binary rather than using a shebang script, whose comm
-    # would become the interpreter's name instead.
-    source = shutil.which("sleep")
-    if source is None:
-        pytest.skip("no sleep binary to copy")
-    script = tmp_path / "worker) hidden"
-    shutil.copy(source, script)
-    script.chmod(script.stat().st_mode | stat.S_IXUSR)
-
-    child = subprocess.Popen([str(script), "30"])
+    # The child names itself through /proc/self/comm, so the name does not
+    # depend on how the host packages any executable. It stays in this
+    # process group (no new session) and stays alive until it is killed.
+    #
+    # Two words follow the delimiter on purpose. With one ("worker) hidden"),
+    # a parse that stops at the first ")" reads the parent pid as the group,
+    # and the parent (the test runner) IS the group whenever it leads its own
+    # process group, so the bug would go unseen. With two, that parse reads
+    # the state letter there, which never matches a group id.
+    name = "work) two more"
+    child = subprocess.Popen(
+        [sys.executable, "-c", _SELF_NAMING_CHILD, name],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
     try:
-        time.sleep(0.5)
-        comm = Path(f"/proc/{child.pid}/comm").read_text(encoding="utf-8").strip()
-        if ") " not in comm:
-            pytest.skip(f"kernel did not keep the delimiter in comm: {comm!r}")
+        assert child.stdout is not None
+        # "ready" comes only after the rename, from a running process. If the
+        # child fails first it exits, and this read sees end of file.
+        assert child.stdout.readline() == "ready\n", "child did not rename itself"
+
+        # The premise this test exists for: the delimiter is inside the
+        # parenthesized comm field of a live process's stat line.
+        comm = Path(f"/proc/{child.pid}/comm").read_text(encoding="utf-8")
+        assert comm == f"{name}\n"
+        stat_line = Path(f"/proc/{child.pid}/stat").read_text(encoding="utf-8")
+        assert f"({name}) " in stat_line
 
         members = runner.process_group_members(
             os.getpgid(child.pid), exclude_pid=os.getpid()
@@ -1083,6 +1102,8 @@ def test_scan_finds_a_child_whose_name_contains_the_delimiter(
     finally:
         child.kill()
         child.wait()
+        if child.stdout is not None:
+            child.stdout.close()
 
 
 def test_process_group_members_excludes_the_caller(tmp_path: Path) -> None:
