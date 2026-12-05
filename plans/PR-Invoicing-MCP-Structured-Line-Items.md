@@ -140,7 +140,11 @@ representative inputs.
 - Risk areas: money-path admission (line items set invoice totals); backward
   compatibility for string callers; error-shape change for over-limit input;
   key preservation on round-trips of stored lines.
-- Reviewer rules triggered: R1, R2, R5.
+- Reviewer rules triggered: R1, R2, R3, R5, R8, R14. R3 and R8 come from
+  the invoicing rows: no authorization, auth middleware, idempotency-key or
+  concurrency behavior changes here (`create_draft_invoice` still looks up
+  its idempotency key before writing). R14 because the change is a parser
+  admission rule.
 
 ### Boundary-change enumeration
 
@@ -283,6 +287,6 @@ Run locally on 2026-12-05 with no database (fake repositories;
 | `.github/workflows/atlas_invoicing_checks.yml` | 3 |
 | `atlas_brain/mcp/invoicing_draft_writer_server.py` | 16 |
 | `atlas_brain/mcp/invoicing_server.py` | 105 |
-| `plans/PR-Invoicing-MCP-Structured-Line-Items.md` | 288 |
+| `plans/PR-Invoicing-MCP-Structured-Line-Items.md` | 292 |
 | `tests/test_invoicing_mcp_line_items.py` | 359 |
-| **Total** | **771** |
+| **Total** | **775** |
