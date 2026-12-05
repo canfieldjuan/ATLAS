@@ -38,8 +38,8 @@ between those runs. Locally, on Ubuntu 24.04, the test passes.
   (`scripts/codex_wake_run.py:160`), and the same test passes on 24.04.
 - Correct fix must touch/change: only the way the test produces its named
   process. The child must (a) be a real separate process in the test's
-  process group, (b) carry a comm of exactly `worker) hidden`, set by the
-  kernel, and (c) be alive when the scan runs. A readiness handshake must
+  process group, (b) carry a comm that contains `") "`, set by the kernel,
+  and (c) be alive when the scan runs. A readiness handshake must
   establish (c), not a fixed sleep.
 - Must not change: `scripts/codex_wake_run.py` and its zombie rule; any
   other test; `tests/unit_gate_baseline.txt` (the gate forbids baselining a
@@ -157,8 +157,27 @@ Parked hardening: none.
 
 ## Verification
 
-- Pending before push: local run of the changed test and of the whole file;
-  local mutation run against `_pgid_of` (criterion 3); ASCII check.
+Run locally on 2026-12-05 (Ubuntu 24.04, Python from the repo venv).
+
+- `pytest tests/test_codex_wake_run.py -q` -> 232 passed, 8 skipped. The
+  skips are the unrelated stored-session test at line 2795.
+- Criterion 3, mutation through a pytest plugin that replaces `_pgid_of`
+  with a first-`")"` parse, run with `-k delimiter`:
+  - real parser, pytest leading its process group -> 1 passed;
+  - real parser, pytest as a non-leader child of a wrapper -> 1 passed;
+  - mutant, pytest leading its group -> 1 failed;
+  - mutant, non-leader child -> 1 failed;
+  - mutant, under `setsid` -> 1 failed.
+  The same mutant against the first version of this change (the old
+  one-word name `worker) hidden`), with pytest leading its group (the
+  default in a Claude Code Bash command, and under `setsid`) -> 1 passed,
+  so the old name could not catch the bug there (Scope item 3). The same
+  mutant also fails the three delimiter rows of the existing `_pgid_of`
+  unit tests, which confirms it is applied.
+- `python scripts/check_guard_class_closure.py --base origin/main --strict`
+  on the committed branch -> "OK: no guard-shaped change without a
+  property test."
+- `bash scripts/check_ascii_python.sh` -> exit 0.
 - Pending on CI: this PR's `unit-gate` and `codex_wake_bridge_checks` on
   ubuntu-26.04 (criterion 4).
 
@@ -166,6 +185,6 @@ Parked hardening: none.
 
 | File | LOC |
 |---|---:|
-| `plans/PR-Codex-Wake-Test-Self-Named-Child.md` | 150 |
-| `tests/test_codex_wake_run.py` | 50 |
-| **Total** | **200** |
+| `plans/PR-Codex-Wake-Test-Self-Named-Child.md` | 190 |
+| `tests/test_codex_wake_run.py` | 61 |
+| **Total** | **251** |
