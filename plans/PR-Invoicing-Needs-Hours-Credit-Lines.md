@@ -12,6 +12,10 @@ update stored every line, and the total came to $1,391.04. But
 An hourly invoice that carries a credit can never become sendable through
 Atlas.
 
+Diff budget: the total is slightly over the 400-line soft cap because of this
+plan, which was accepted as a contract before code. The code change is about
+30 lines in one function; the rest is its two-sided tests.
+
 ### Problem-derived contract
 
 - Root cause: `needs_hours` is set by the monthly generator on Per Hour drafts.
@@ -160,11 +164,11 @@ N/A - no config or environment value is read by this rule.
 
 ### Files touched
 
-- `plans/PR-Invoicing-Needs-Hours-Credit-Lines.md`
-- `atlas_brain/storage/repositories/invoice.py`
-- `tests/test_monthly_invoice_generation.py`
-- `tests/test_invoicing_mcp_line_items.py`
 - `.github/workflows/atlas_invoicing_checks.yml`
+- `atlas_brain/storage/repositories/invoice.py`
+- `plans/PR-Invoicing-Needs-Hours-Credit-Lines.md`
+- `tests/test_invoicing_mcp_line_items.py`
+- `tests/test_monthly_invoice_generation.py`
 
 ## Mechanism
 
@@ -227,14 +231,36 @@ Parked hardening: none.
 
 ## Verification
 
-- Pending before push:
-  - the predicate tests and the existing test;
-  - the database-backed MCP test on a throwaway PostgreSQL cluster (never
-    the live database);
-  - a mutation run with the old predicate restored, expecting the new tests
-    to fail;
-  - `python scripts/check_guard_class_closure.py --base origin/main --strict`;
-  - `bash scripts/check_ascii_python.sh`.
+Run locally on 2026-12-06 (Ubuntu 24.04, repo venv). Database tests used a
+throwaway PostgreSQL 16 cluster on 127.0.0.1:55439, never the live database.
+
+- `pytest tests/test_monthly_invoice_generation.py -k "<the three workflow
+  names>"` -> 29 passed: the 27 new predicate cases plus the two existing
+  tests, unchanged.
+- `pytest tests/test_invoicing_mcp_line_items.py` with no database -> 264
+  passed, 290 skipped. With `ATLAS_RECEIVABLES_TEST_DATABASE_URL` on the
+  throwaway cluster -> 554 passed.
+- The database-backed test reads stored metadata through
+  `InvoiceRepository.get_by_id`, like the file's `_stored_lines`. The
+  `get_invoice` tool also reads `customer_payments`, which the throwaway
+  schema does not create.
+- Mutation, old predicate restored through a pytest plugin, same selection
+  -> 7 failed. The failures:
+  - the four credit and no-charge cases;
+  - the line without a quantity key;
+  - `quantity: "Infinity"`, which the old rule let through;
+  - the database-backed test.
+- Mutation, one clause of the new predicate removed at a time (failures out
+  of the same 30 tests):
+  - empty-list check -> 2;
+  - parse errors pass -> 5;
+  - finite check -> 3;
+  - zero-quantity check -> 6;
+  - "bills work" check -> 6;
+  - missing quantity read as 0 -> 1.
+- `python scripts/check_guard_class_closure.py --base origin/main --strict`
+  -> "OK: no guard-shaped change without a property test."
+- `bash scripts/check_ascii_python.sh` -> exit 0.
 - After merge and redeploy: re-save `INV-2026-Nov-0564`'s current lines and
   confirm `list_pending_drafts` shows no `needs_hours` blocker for it.
 
@@ -242,9 +268,9 @@ Parked hardening: none.
 
 | File | LOC |
 |---|---:|
-| `plans/PR-Invoicing-Needs-Hours-Credit-Lines.md` | 200 |
-| `atlas_brain/storage/repositories/invoice.py` | 25 |
-| `tests/test_monthly_invoice_generation.py` | 60 |
-| `tests/test_invoicing_mcp_line_items.py` | 80 |
 | `.github/workflows/atlas_invoicing_checks.yml` | 2 |
-| **Total** | **367** |
+| `atlas_brain/storage/repositories/invoice.py` | 38 |
+| `plans/PR-Invoicing-Needs-Hours-Credit-Lines.md` | 276 |
+| `tests/test_invoicing_mcp_line_items.py` | 66 |
+| `tests/test_monthly_invoice_generation.py` | 57 |
+| **Total** | **439** |

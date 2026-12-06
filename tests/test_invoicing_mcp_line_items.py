@@ -482,3 +482,69 @@ async def test_draft_writer_create_stores_array_and_keeps_its_rules(ledger):
     # Its stricter rule still decides after the shared boundary.
     assert credit == {"success": False, "error": "Line item 1 unit_price must be non-negative"}
     assert await _invoice_count(ledger) == invoices_after_create
+
+
+# The monthly generator's Per Hour placeholder: one line per date at quantity 0,
+# with metadata.needs_hours set so approve_and_send refuses to mail it.
+PLACEHOLDERS = [
+    {
+        "date": day,
+        "description": "Daily Cleaning (hours TBD - update before sending)",
+        "quantity": 0,
+        "unit_price": 27.0,
+    }
+    for day in ("11/02/2026", "11/03/2026", "11/04/2026")
+]
+
+
+async def _placeholder_draft(ledger) -> dict:
+    return await ledger["repo"].create(
+        customer_name="Hourly Test",
+        customer_email="ap@example.test",
+        due_date=date(2026, 12, 31),
+        issue_date=date(2026, 12, 1),
+        line_items=[dict(line) for line in PLACEHOLDERS],
+        invoice_for="Daily Cleaning - November 2026",
+        source="test",
+        source_ref=f"test_needs_hours_{uuid4()}",
+        metadata={"needs_hours": True},
+    )
+
+
+@pytest.mark.integration
+async def test_entered_hours_with_a_credit_clear_needs_hours_but_a_left_placeholder_does_not(ledger):
+    """The FireFly shape: hours filled in plus a credit line must become
+    sendable; the same update with one placeholder still at 0 must not."""
+    filled = await _placeholder_draft(ledger)
+    partial = await _placeholder_draft(ledger)
+    hours_and_credit = [
+        {"date": "11/02/2026", "description": "Daily Cleaning", "quantity": 3, "unit_price": 27},
+        {"date": "11/03/2026", "description": "Daily Cleaning", "quantity": 3.08, "unit_price": 27},
+        {"description": "Credit: May paid twice", "quantity": 1, "unit_price": -175.23},
+    ]
+    one_left = [*hours_and_credit[:2], dict(PLACEHOLDERS[2]), hours_and_credit[2]]
+
+    for invoice, lines in ((filled, hours_and_credit), (partial, one_left)):
+        updated = await _via_mcp("update_invoice", {"invoice_id": str(invoice["id"]), "line_items": lines})
+        assert updated["success"] is True, updated
+
+    async def needs_hours(invoice) -> object:
+        stored = await ledger["repo"].get_by_id(UUID(str(invoice["id"])))
+        return stored["metadata"].get("needs_hours")
+
+    assert await needs_hours(filled) is False
+    assert await needs_hours(partial) is True
+
+    drafts = await _via_mcp("list_pending_drafts", {})
+    blockers = {draft["invoice_number"]: draft["blockers"] for draft in drafts["drafts"]}
+    assert blockers[filled["invoice_number"]] == []
+    assert "needs_hours" in blockers[partial["invoice_number"]]
+
+    dry_run = await _via_mcp(
+        "approve_and_send",
+        {"invoice_ids": [filled["invoice_number"], partial["invoice_number"]], "dry_run": True},
+    )
+    outcome = {detail["invoice"]: detail for detail in dry_run["details"]}
+    assert outcome[filled["invoice_number"]]["status"] == "would_send"
+    assert outcome[partial["invoice_number"]]["status"] == "skipped"
+    assert "needs hours" in outcome[partial["invoice_number"]]["reason"]
