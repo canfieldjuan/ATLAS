@@ -4,13 +4,18 @@ Invoice repository for billing and payment tracking.
 Provides CRUD operations for invoices and payments stored in PostgreSQL.
 """
 
+import hashlib
 import json
 import logging
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Any, Optional
+from email.utils import getaddresses
+from typing import Any, Optional, Sequence
 from uuid import UUID, uuid4
+
+from asyncpg.exceptions import UniqueViolationError
 
 from ..database import get_db_pool
 from ..exceptions import DatabaseUnavailableError, DatabaseOperationError
@@ -281,6 +286,82 @@ _CONTACT_PERIOD_CLAIM_SQL = """
       )
     LIMIT 1
 """
+
+
+class InvoiceRestoreError(Exception):
+    """A restore request was refused; nothing was written.
+
+    ``code`` names the refusal: not_found, not_void, legacy_quarantine,
+    evidence_mismatch, period_conflict, period_reserved or
+    idempotency_conflict.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class InvoiceRestoreOutcome:
+    invoice: dict[str, Any]
+    entry: dict[str, Any]
+    replayed: bool
+
+
+def invoice_number_match_location(
+    invoice_number: str, subject: str, attachment_filenames: Sequence[str]
+) -> Optional[str]:
+    """Where a Sent message names the invoice: "subject", "attachment" or None.
+
+    The number must appear as a whole token, case-insensitively: the
+    characters next to it may not be letters, digits or "-", so INV-2026-0001
+    does not match INV-2026-00012 or XINV-2026-0001 but does match
+    INV-2026-0001.pdf.
+    """
+    token = re.compile(
+        r"(?<![A-Za-z0-9-])" + re.escape(invoice_number) + r"(?![A-Za-z0-9-])",
+        re.IGNORECASE,
+    )
+    if token.search(subject or ""):
+        return "subject"
+    if any(token.search(name) for name in attachment_filenames if isinstance(name, str)):
+        return "attachment"
+    return None
+
+
+def _recipient_matches_customer(to: str, cc: str, customer_email: Optional[str]) -> bool:
+    customer = {
+        address.casefold()
+        for _, address in getaddresses([customer_email or ""])
+        if address
+    }
+    recipients = {
+        address.casefold() for _, address in getaddresses([to or "", cc or ""]) if address
+    }
+    return bool(customer & recipients)
+
+
+def _restore_request_fingerprint(
+    invoice_id: UUID,
+    gmail_message_id: str,
+    reason: str,
+    line_items: Optional[list[dict]],
+) -> str:
+    canonical = json.dumps(
+        {
+            "invoice_id": str(invoice_id),
+            "gmail_message_id": gmail_message_id,
+            "reason": reason,
+            "line_items": line_items,
+        },
+        sort_keys=True,
+        default=str,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _iso(value: Any) -> Optional[str]:
+    return value.isoformat() if isinstance(value, (date, datetime)) else value
 
 
 class InvoiceRepository:
@@ -650,6 +731,209 @@ class InvoiceRepository:
             raise
         except Exception as e:
             raise DatabaseOperationError("update invoice status", e)
+
+    async def restore_voided_invoice(
+        self,
+        invoice_id: UUID,
+        *,
+        evidence: dict[str, Any],
+        reason: str,
+        idempotency_key: str,
+        line_items: Optional[list[dict]] = None,
+    ) -> InvoiceRestoreOutcome:
+        """Return a wrongly voided invoice to its post-send state.
+
+        Contract: plans/PR-Invoicing-Restore-Voided-Invoice.md. ``evidence`` is
+        what ``GmailTransport.get_sent_message_evidence`` returned for the
+        Sent message that delivered the invoice. One transaction locks the
+        invoice row, re-checks it, writes the restore and its audit entry, and
+        applies the receivables balance and status rule; every refusal raises
+        ``InvoiceRestoreError`` before anything is written.
+        """
+        pool = self._get_pool()
+        if not pool.is_initialized:
+            raise DatabaseUnavailableError("restore voided invoice")
+
+        fingerprint = _restore_request_fingerprint(
+            invoice_id, evidence["gmail_message_id"], reason, line_items
+        )
+        try:
+            async with pool.transaction() as conn:
+                row = await conn.fetchrow(
+                    "SELECT * FROM invoices WHERE id = $1 FOR UPDATE", invoice_id
+                )
+                if not row:
+                    raise InvoiceRestoreError("not_found", "Invoice not found")
+                current = self._row_to_dict(row)
+                metadata = current["metadata"] if isinstance(current["metadata"], dict) else {}
+                restorations = metadata.get("restorations")
+                restorations = list(restorations) if isinstance(restorations, list) else []
+
+                keyed = [
+                    entry
+                    for entry in restorations
+                    if isinstance(entry, dict)
+                    and entry.get("idempotency_key") == idempotency_key
+                ]
+                if keyed:
+                    latest = restorations[-1]
+                    if (
+                        keyed[-1] is latest
+                        and latest.get("request_fingerprint") == fingerprint
+                        and current["status"] != "void"
+                    ):
+                        return InvoiceRestoreOutcome(current, latest, replayed=True)
+                    raise InvoiceRestoreError(
+                        "idempotency_conflict",
+                        "idempotency_key was already used for a different restore of this invoice",
+                    )
+
+                if current["status"] != "void":
+                    raise InvoiceRestoreError(
+                        "not_void", f"Invoice is {current['status']}, not void"
+                    )
+                guard_ready = bool(await conn.fetchval(_LEGACY_PERIOD_GUARD_READY_SQL))
+                if guard_ready and _is_quarantined_legacy_recurring(current):
+                    raise InvoiceRestoreError(
+                        "legacy_quarantine",
+                        "Cannot reactivate a voided legacy recurring invoice whose "
+                        "billing period was quarantined during backfill",
+                    )
+
+                matched_in = invoice_number_match_location(
+                    current["invoice_number"],
+                    evidence.get("subject") or "",
+                    evidence.get("attachment_filenames") or [],
+                )
+                if matched_in is None:
+                    raise InvoiceRestoreError(
+                        "evidence_mismatch",
+                        "The Sent message does not name this invoice number in its "
+                        "subject or attachment file names",
+                    )
+
+                if (
+                    guard_ready
+                    and current.get("contact_id") is not None
+                    and current.get("billing_period") is not None
+                    and current.get("source") in _RECURRING_INVOICE_SOURCES
+                ):
+                    claim = await conn.fetchrow(
+                        _CONTACT_PERIOD_CLAIM_SQL,
+                        current["contact_id"],
+                        current["billing_period"],
+                    )
+                    if claim and claim["source"] == "quarantined_collision":
+                        raise InvoiceRestoreError(
+                            "period_reserved",
+                            "This customer and billing period are reserved by a "
+                            "quarantined historical invoice",
+                        )
+                    if claim:
+                        raise InvoiceRestoreError(
+                            "period_conflict",
+                            f"{claim['invoice_number']} already bills this customer "
+                            "for the same period",
+                        )
+
+                priced = _price_lines(current, line_items) if line_items is not None else None
+                if priced is not None:
+                    metadata = priced.metadata
+                now = datetime.now(timezone.utc)
+                entry: dict[str, Any] = {
+                    "restored_at": now.isoformat(),
+                    "reason": reason,
+                    "idempotency_key": idempotency_key,
+                    "request_fingerprint": fingerprint,
+                    "evidence": {
+                        "gmail_message_id": evidence["gmail_message_id"],
+                        "thread_id": evidence.get("thread_id"),
+                        "rfc_message_id": evidence.get("rfc_message_id"),
+                        "sent_at": _iso(evidence["sent_at"]),
+                        "subject": evidence.get("subject") or "",
+                        "to": evidence.get("to") or "",
+                        "cc": evidence.get("cc") or "",
+                        "matched_in": matched_in,
+                        "recipient_matches_customer": _recipient_matches_customer(
+                            evidence.get("to") or "",
+                            evidence.get("cc") or "",
+                            current.get("customer_email"),
+                        ),
+                    },
+                    "previous": {
+                        "status": current["status"],
+                        "voided_at": _iso(current.get("voided_at")),
+                        "void_reason": current.get("void_reason"),
+                        "sent_at": _iso(current.get("sent_at")),
+                        "sent_via": current.get("sent_via"),
+                    },
+                }
+                if priced is not None:
+                    entry.update(
+                        {
+                            "old_line_items": current["line_items"],
+                            "old_total": current["total_amount"],
+                            "new_line_items": priced.items,
+                            "new_total": float(priced.total),
+                        }
+                    )
+                metadata = {**metadata, "restorations": [*restorations, entry]}
+
+                # The row is locked and every guard above read it under that
+                # lock, so status = 'void' here only restates the checked state.
+                try:
+                    result = await conn.execute(
+                        """
+                        UPDATE invoices
+                        SET status = 'sent',
+                            sent_at = $2,
+                            sent_via = 'gmail',
+                            voided_at = NULL,
+                            void_reason = NULL,
+                            metadata = $3::jsonb,
+                            line_items = COALESCE($4::jsonb, line_items),
+                            subtotal = COALESCE($5, subtotal),
+                            tax_amount = COALESCE($6, tax_amount),
+                            total_amount = COALESCE($7, total_amount),
+                            updated_at = $8
+                        WHERE id = $1
+                          AND status = 'void'
+                        """,
+                        invoice_id,
+                        evidence["sent_at"],
+                        json.dumps(metadata, default=str),
+                        json.dumps(priced.items) if priced is not None else None,
+                        float(priced.subtotal) if priced is not None else None,
+                        float(priced.tax_amount) if priced is not None else None,
+                        float(priced.total) if priced is not None else None,
+                        now,
+                    )
+                except UniqueViolationError as exc:
+                    if exc.constraint_name == _RECURRING_INVOICE_DEDUP_INDEX:
+                        raise InvoiceRestoreError(
+                            "period_conflict",
+                            "Another live recurring invoice already bills this "
+                            "customer for the same period",
+                        ) from exc
+                    raise
+                if result != "UPDATE 1":
+                    raise DatabaseOperationError(
+                        "restore voided invoice",
+                        Exception(f"restore wrote {result!r} under the row lock"),
+                    )
+                await self._get_receivables_service().recalculate_invoices_in_transaction(
+                    conn, [invoice_id]
+                )
+                restored = await conn.fetchrow(
+                    "SELECT * FROM invoices WHERE id = $1", invoice_id
+                )
+                return InvoiceRestoreOutcome(
+                    self._row_to_dict(restored), entry, replayed=False
+                )
+        except (InvoiceRestoreError, DatabaseUnavailableError, DatabaseOperationError):
+            raise
+        except Exception as e:
+            raise DatabaseOperationError("restore voided invoice", e)
 
     async def update_invoice(
         self,

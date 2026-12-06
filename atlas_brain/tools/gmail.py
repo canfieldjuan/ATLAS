@@ -14,6 +14,7 @@ import time
 from email.mime.base import MIMEBase
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+from datetime import datetime, timezone
 from typing import Any, Mapping
 
 import httpx
@@ -28,6 +29,15 @@ _MAX_GMAIL_DRAFT_LOOKUP_PAGES = 20
 _MAX_GMAIL_SENT_LOOKUP_PAGES = 20
 _MAX_GMAIL_RFC_MESSAGE_ID_LENGTH = 320
 _MAX_GMAIL_EXTRA_HEADER_VALUE_LENGTH = 998
+# Sent-evidence reads: Gmail message ids are URL-safe tokens, and the partial
+# response mask returns ids, labels, the timestamp, headers and part file names
+# (three levels of nested multipart) but never a body part's data.
+_GMAIL_MESSAGE_ID = re.compile(r"[A-Za-z0-9_-]{1,256}")
+_SENT_EVIDENCE_FIELDS = (
+    "id,threadId,labelIds,internalDate,"
+    "payload(headers,filename,parts(filename,parts(filename,parts(filename))))"
+)
+_SENT_EVIDENCE_HEADERS = ("subject", "to", "cc", "message-id")
 _AMBIGUOUS_GMAIL_SEND_STATUS_CODES = frozenset({408})
 _EXTRA_HEADER_NAME = re.compile(r"^(?:Message-ID|X-[A-Za-z0-9-]{1,72})$")
 _PROTECTED_HEADER_NAMES = frozenset(
@@ -826,6 +836,110 @@ class GmailTransport:
             "labelIds": list(labels),
             "internalDate": internal_date,
             "headers": normalized_headers,
+        }
+
+    async def get_sent_message_evidence(self, gmail_message_id: str) -> dict[str, Any]:
+        """Return the delivery evidence of one Sent message, never its body.
+
+        One ``users.messages.get`` call whose partial-response mask returns only
+        ids, labels, the internal date, headers and part file names. Raises
+        ``GmailSentMessageLookupError`` when the id is not a Gmail message id,
+        the message is missing or not in Sent, has no timestamp, or is
+        malformed; HTTP failures propagate. Callers treat any failure as no
+        evidence.
+        """
+        requested = _gmail_message_identifier(gmail_message_id, "id")
+        if not _GMAIL_MESSAGE_ID.fullmatch(requested):
+            raise GmailSentMessageLookupError("Gmail sent-message id is invalid")
+        token = await self._get_access_token()
+        client = await self._ensure_client()
+        response = await client.get(
+            f"{GMAIL_API_BASE}/users/me/messages/{requested}",
+            params={"format": "full", "fields": _SENT_EVIDENCE_FIELDS},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        if response.status_code == 403:
+            raise GmailSentMessageLookupError(
+                "Gmail sent-message lookup permission denied. Re-run setup with gmail.modify scope: "
+                "python scripts/setup_google_oauth.py",
+                retryable=True,
+            )
+        if response.status_code == 404:
+            raise GmailSentMessageLookupError("Gmail sent message was not found")
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise GmailSentMessageLookupError("Gmail sent-message evidence is invalid")
+        message_id = _gmail_message_identifier(payload.get("id"), "id")
+        if message_id != requested:
+            raise GmailSentMessageLookupError(
+                "Gmail sent-message evidence identity is inconsistent"
+            )
+        thread_id = _gmail_message_identifier(payload.get("threadId"), "thread ID")
+        labels = payload.get("labelIds")
+        if (
+            not isinstance(labels, list)
+            or not all(isinstance(label, str) and label for label in labels)
+            or "SENT" not in labels
+        ):
+            raise GmailSentMessageLookupError(
+                "Gmail sent-message evidence is not in Sent mail"
+            )
+        internal_date = payload.get("internalDate")
+        if (
+            not isinstance(internal_date, str)
+            or not internal_date.isdigit()
+            or len(internal_date) > 16
+        ):
+            raise GmailSentMessageLookupError(
+                "Gmail sent-message evidence is missing its timestamp"
+            )
+        sent_at = datetime.fromtimestamp(int(internal_date) / 1000, tz=timezone.utc)
+        message_payload = payload.get("payload")
+        if not isinstance(message_payload, dict):
+            raise GmailSentMessageLookupError("Gmail sent-message evidence is invalid")
+        headers = message_payload.get("headers")
+        if not isinstance(headers, list):
+            raise GmailSentMessageLookupError("Gmail sent-message evidence is invalid")
+        picked: dict[str, str] = {}
+        for header in headers:
+            if not isinstance(header, dict):
+                raise GmailSentMessageLookupError("Gmail sent-message evidence is invalid")
+            name = header.get("name")
+            value = header.get("value")
+            if not isinstance(name, str) or not isinstance(value, str):
+                raise GmailSentMessageLookupError("Gmail sent-message evidence is invalid")
+            key = name.casefold()
+            if key in _SENT_EVIDENCE_HEADERS and key not in picked:
+                if (
+                    len(value) > _MAX_GMAIL_EXTRA_HEADER_VALUE_LENGTH
+                    or "\x00" in value
+                ):
+                    raise GmailSentMessageLookupError(
+                        "Gmail sent-message evidence is invalid"
+                    )
+                picked[key] = value
+        filenames: list[str] = []
+        pending: list[tuple[dict[str, Any], int]] = [(message_payload, 0)]
+        while pending:
+            part, depth = pending.pop()
+            filename = part.get("filename")
+            if isinstance(filename, str) and filename:
+                filenames.append(filename)
+            children = part.get("parts")
+            if depth < 3 and isinstance(children, list):
+                pending.extend(
+                    (child, depth + 1) for child in children if isinstance(child, dict)
+                )
+        return {
+            "gmail_message_id": message_id,
+            "thread_id": thread_id,
+            "sent_at": sent_at,
+            "subject": picked.get("subject", ""),
+            "to": picked.get("to", ""),
+            "cc": picked.get("cc", ""),
+            "rfc_message_id": picked.get("message-id", ""),
+            "attachment_filenames": sorted(filenames),
         }
 
     async def modify_thread(
