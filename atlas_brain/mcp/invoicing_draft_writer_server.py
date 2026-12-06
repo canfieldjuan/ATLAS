@@ -22,7 +22,7 @@ import sys
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
-from typing import Any, Optional
+from typing import Any, Optional, Union
 from urllib.parse import urlparse
 
 from mcp.server.fastmcp import FastMCP
@@ -214,7 +214,15 @@ def _parse_line_items(line_items: str | list[dict[str, Any]]) -> tuple[list[dict
         except json.JSONDecodeError:
             return None, "Invalid line_items JSON"
     else:
-        parsed = line_items
+        # An array that came through the MCP boundary arrives as the full
+        # server's validated line-item models; this server's own rules below
+        # still decide, on the same plain dicts a direct caller would pass.
+        parsed = [
+            item.model_dump(exclude_unset=True)
+            if isinstance(item, _full.InvoiceLineItemInput)
+            else item
+            for item in line_items
+        ] if isinstance(line_items, list) else line_items
 
     if not isinstance(parsed, list):
         return None, "line_items must be a JSON array"
@@ -294,7 +302,7 @@ def _draft_metadata(idempotency_key: str) -> dict[str, Any]:
 @mcp.tool()
 async def create_draft_invoice(
     customer_name: str,
-    line_items: str,
+    line_items: Union[_full.InvoiceLineItems, str],
     idempotency_key: str,
     due_days: int = 30,
     customer_email: Optional[str] = None,
@@ -370,7 +378,7 @@ async def create_draft_invoice(
 @mcp.tool()
 async def update_draft_invoice(
     invoice_id: str,
-    line_items: Optional[str] = None,
+    line_items: Optional[Union[_full.InvoiceLineItems, str]] = None,
     due_date: Optional[str] = None,
     notes: Optional[str] = None,
     tax_rate: Optional[float] = None,
