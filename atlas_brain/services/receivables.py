@@ -1976,6 +1976,17 @@ class ReceivablesService:
             await self._recalculate_invoices(conn, [invoice_id])
 
     @staticmethod
+    async def recalculate_invoices_in_transaction(
+        conn: Any, invoice_ids: Iterable[UUID]
+    ) -> None:
+        """Apply the balance and status rule inside a caller's open transaction.
+
+        For a repository write that must commit together with the recalculated
+        ``amount_paid``, ``status`` and ``paid_at`` (an invoice restore).
+        """
+        await ReceivablesService._recalculate_invoices(conn, invoice_ids)
+
+    @staticmethod
     def _assert_receipt_recipient_invariant(
         *,
         contact_id: Optional[UUID],

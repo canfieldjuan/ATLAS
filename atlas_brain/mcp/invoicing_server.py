@@ -828,6 +828,162 @@ async def mark_void(invoice_id: str, reason: str = "") -> str:
 
 
 # ---------------------------------------------------------------------------
+# Tool: restore_voided_invoice
+# ---------------------------------------------------------------------------
+
+def _sent_evidence_transport() -> Any:
+    """The Gmail transport restore reads Sent evidence through.
+
+    Gmail is an external service; this is the one seam tests replace.
+    """
+    from ..tools.gmail import get_gmail_transport
+
+    return get_gmail_transport()
+
+
+def _restore_refused(code: str, message: str) -> str:
+    return json.dumps({"success": False, "code": code, "error": message})
+
+
+async def _restore_voided_invoice_with_dependencies(
+    *,
+    repo: Any,
+    transport: Any,
+    crm_logger: Any,
+    invoice_id: str,
+    gmail_message_id: str,
+    reason: str,
+    idempotency_key: str,
+    line_items: Any = None,
+) -> str:
+    from ..storage.repositories.invoice import InvoiceRestoreError
+    from ..tools.gmail import GmailSentMessageLookupError
+
+    reason_text = (reason or "").strip()
+    if not reason_text or len(reason_text) > 1000:
+        return _restore_refused("invalid_request", "reason must contain 1 to 1000 characters")
+    key = (idempotency_key or "").strip()
+    if not key or len(key) > 128:
+        return _restore_refused(
+            "invalid_request", "idempotency_key must contain 1 to 128 characters"
+        )
+    message_id = (gmail_message_id or "").strip()
+    if not message_id:
+        return _restore_refused("invalid_request", "gmail_message_id is required")
+    items: Optional[list[dict]] = None
+    if line_items is not None and line_items != "":
+        items, items_error = _admit_line_items(line_items)
+        if items_error:
+            return _restore_refused("invalid_line_items", items_error)
+        if not items:
+            # Corrected lines replace every line; none would zero a sent invoice.
+            return _restore_refused(
+                "invalid_line_items", "Invalid line_items: a correction needs at least one line"
+            )
+
+    try:
+        if _is_uuid(invoice_id):
+            iid = _uuid.UUID(invoice_id)
+            inv = await repo.get_by_id(iid)
+        else:
+            inv = await repo.get_by_number(invoice_id)
+            iid = inv["id"] if inv else None
+    except Exception:
+        logger.exception("restore_voided_invoice lookup error")
+        return json.dumps({"success": False, "error": "Internal error"})
+    if not inv:
+        return _restore_refused("not_found", "Invoice not found")
+
+    # Any failure to read the message is "no evidence": fail closed.
+    try:
+        evidence = await transport.get_sent_message_evidence(message_id)
+    except GmailSentMessageLookupError as exc:
+        return _restore_refused("no_sent_evidence", f"No usable Sent-mail evidence: {exc}")
+    except Exception as exc:
+        logger.warning(
+            "restore_voided_invoice Sent lookup failed: %s", type(exc).__name__
+        )
+        return _restore_refused(
+            "no_sent_evidence", "No usable Sent-mail evidence: the Gmail lookup failed"
+        )
+
+    try:
+        outcome = await repo.restore_voided_invoice(
+            iid,
+            evidence=evidence,
+            reason=reason_text,
+            idempotency_key=key,
+            line_items=items,
+        )
+    except InvoiceRestoreError as exc:
+        return _restore_refused(exc.code, str(exc))
+    except Exception:
+        logger.exception("restore_voided_invoice error")
+        return json.dumps({"success": False, "error": "Internal error"})
+
+    invoice = outcome.invoice
+    if not outcome.replayed:
+        contact_id = invoice.get("contact_id")
+        await crm_logger(
+            str(contact_id) if contact_id else None,
+            "invoice",
+            f"Invoice {invoice['invoice_number']} restored from void: {reason_text}",
+        )
+    return json.dumps(
+        {
+            "success": True,
+            "replayed": outcome.replayed,
+            "invoice_number": invoice["invoice_number"],
+            "status": invoice["status"],
+            "sent_at": invoice.get("sent_at"),
+            "total_amount": invoice.get("total_amount"),
+            "amount_due": invoice.get("amount_due"),
+            "matched_in": outcome.entry["evidence"]["matched_in"],
+            "recipient_matches_customer": outcome.entry["evidence"][
+                "recipient_matches_customer"
+            ],
+        },
+        default=str,
+    )
+
+
+@mcp.tool()
+async def restore_voided_invoice(
+    invoice_id: str,
+    gmail_message_id: Annotated[str, Field(min_length=1, max_length=256)],
+    reason: Annotated[str, Field(min_length=1, max_length=1000)],
+    idempotency_key: Annotated[str, Field(min_length=1, max_length=128)],
+    line_items: Optional[Union[InvoiceLineItems, str]] = None,
+) -> str:
+    """
+    Restore an invoice that was voided by mistake after it had been emailed.
+
+    gmail_message_id: the Gmail id of the Sent message that delivered the
+        invoice. The message must be in Sent and name the invoice number in
+        its subject or an attachment file name; its send time becomes sent_at.
+    reason: why the void was wrong (kept in the invoice's audit history).
+    idempotency_key: reuse it when retrying the same restore.
+    line_items: optional corrected lines, for an invoice whose amount was
+        corrected and re-sent; same shape as update_invoice.
+
+    The invoice comes back as sent, overdue, partial or paid from its due date
+    and payments. Refused, with nothing changed, when the invoice is not void,
+    the evidence does not check out, or another live invoice already bills
+    the same customer for the same period. Sends no email.
+    """
+    return await _restore_voided_invoice_with_dependencies(
+        repo=_repo(),
+        transport=_sent_evidence_transport(),
+        crm_logger=_log_crm,
+        invoice_id=invoice_id,
+        gmail_message_id=gmail_message_id,
+        reason=reason,
+        idempotency_key=idempotency_key,
+        line_items=line_items,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Tool: customer_balance
 # ---------------------------------------------------------------------------
 
