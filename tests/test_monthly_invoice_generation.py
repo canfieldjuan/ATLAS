@@ -1335,6 +1335,63 @@ def test_line_items_are_billable_requires_all_positive_quantities():
     assert not _line_items_are_billable([])
 
 
+_FILLED = {"date": "11/02/2026", "description": "Daily Cleaning", "quantity": 3.08, "unit_price": 27.0}
+_PLACEHOLDER = {
+    "date": "11/09/2026",
+    "description": "Daily Cleaning (hours TBD - update before sending)",
+    "quantity": 0,
+    "unit_price": 27.0,
+}
+_CREDIT = {"description": "Credit", "quantity": 1, "unit_price": -175.23}
+_CREDIT_BY_QUANTITY = {"description": "Credit", "quantity": -1, "unit_price": 175.23}
+_NO_CHARGE = {"description": "Courtesy touch-up", "quantity": 1, "unit_price": 0}
+
+
+@pytest.mark.parametrize(
+    ("items", "hours_entered"),
+    [
+        # Hours entered: other lines may be credits or no-charge lines.
+        ([_FILLED, _CREDIT], True),
+        ([_FILLED, _CREDIT_BY_QUANTITY], True),
+        ([_FILLED, _NO_CHARGE], True),
+        ([_FILLED, _CREDIT, _NO_CHARGE, _CREDIT_BY_QUANTITY], True),
+        ([{"description": "Hours", "quantity": "0.01", "unit_price": "27"}], True),
+        # A missing quantity bills as 1, so it counts as 1 here too.
+        ([{"description": "Supplies", "unit_price": 12.5}], True),
+        # A placeholder left at quantity 0 still blocks, beside filled lines.
+        ([_FILLED, _PLACEHOLDER], False),
+        ([_FILLED, _CREDIT, _PLACEHOLDER], False),
+        ([_FILLED, {**_FILLED, "quantity": "0.00"}], False),
+        ([_FILLED, {**_FILLED, "quantity": "0"}], False),
+        ([_FILLED, {**_FILLED, "quantity": -0.0}], False),
+        # Nothing billed: no hours were entered.
+        ([], False),
+        ([_CREDIT], False),
+        ([_CREDIT_BY_QUANTITY], False),
+        ([_NO_CHARGE], False),
+        ([_CREDIT, _NO_CHARGE], False),
+        # A missing unit price bills as 0.
+        ([{"description": "Hours", "quantity": 2}], False),
+        # A value that is not a finite number keeps the blocker.
+        ([_FILLED, {**_FILLED, "quantity": "abc"}], False),
+        ([_FILLED, {**_FILLED, "quantity": None}], False),
+        ([_FILLED, {**_FILLED, "quantity": "NaN"}], False),
+        ([_FILLED, {**_FILLED, "quantity": "Infinity"}], False),
+        ([_FILLED, {**_FILLED, "quantity": "-Infinity"}], False),
+        ([_FILLED, {**_FILLED, "unit_price": "abc"}], False),
+        ([_FILLED, {**_FILLED, "unit_price": None}], False),
+        ([_FILLED, {**_FILLED, "unit_price": "NaN"}], False),
+        ([_FILLED, {**_FILLED, "unit_price": "-Infinity"}], False),
+        ([_FILLED, "not a line"], False),
+    ],
+)
+def test_line_items_are_billable_hours_entered_rule(items, hours_entered):
+    """needs_hours clears once no placeholder is left and some work is billed."""
+    from atlas_brain.storage.repositories.invoice import _line_items_are_billable
+
+    assert _line_items_are_billable(items) is hours_entered
+
+
 @pytest.mark.asyncio
 async def test_export_invoice_pdf():
     """export_invoice_pdf should generate PDF bytes for a real invoice."""

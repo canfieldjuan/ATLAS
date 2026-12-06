@@ -248,7 +248,7 @@ jobs:
         run: |
           python -m pytest \
             tests/test_monthly_invoice_generation.py \
-            -k "update_invoice_clears_needs_hours_when_line_items_are_billable or line_items_are_billable_requires_all_positive_quantities" \
+            -k "update_invoice_clears_needs_hours_when_line_items_are_billable or line_items_are_billable_requires_all_positive_quantities or line_items_are_billable_hours_entered_rule" \
             -q
 
       - name: Run payment-reminder autopilot-disabled guard tests

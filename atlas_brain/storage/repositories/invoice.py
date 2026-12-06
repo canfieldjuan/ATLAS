@@ -60,17 +60,37 @@ class InvoicePaymentRecordOutcome:
 
 
 def _line_items_are_billable(items: list[dict]) -> bool:
-    """Return True when every line item has positive quantity and unit price."""
+    """Return True when replacement line items show the hours were entered.
+
+    This decides when ``update_invoice`` clears ``metadata.needs_hours``, the
+    blocker the monthly generator sets on Per Hour drafts whose placeholder
+    lines carry quantity 0. Hours count as entered when:
+
+    * there is at least one line;
+    * no line still has an effective quantity of 0 (a placeholder); and
+    * at least one line bills work: effective quantity > 0 and unit price > 0.
+
+    The other lines may be credits or no-charge lines (a negative quantity, or
+    a negative or zero unit price). Effective values use the defaults billing
+    uses in ``_line_items_with_amounts``: quantity 1, unit price 0. A quantity
+    or unit price that is not a finite number keeps the blocker.
+    """
     if not items:
         return False
-    try:
-        return all(
-            Decimal(str(item.get("quantity", 0))) > 0
-            and Decimal(str(item.get("unit_price", 0))) > 0
-            for item in items
-        )
-    except Exception:
-        return False
+    bills_work = False
+    for item in items:
+        try:
+            quantity = Decimal(str(item.get("quantity", 1)))
+            unit_price = Decimal(str(item.get("unit_price", 0)))
+        except (InvalidOperation, AttributeError):
+            return False
+        if not (quantity.is_finite() and unit_price.is_finite()):
+            return False
+        if quantity == 0:
+            return False
+        if quantity > 0 and unit_price > 0:
+            bills_work = True
+    return bills_work
 
 
 def _line_items_with_amounts(items: list[dict], *, overwrite: bool) -> list[dict]:
