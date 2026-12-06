@@ -160,6 +160,129 @@ def _has_trusted_commercial_billing_line_amounts(invoice: dict[str, Any]) -> boo
     )
 
 
+@dataclass(frozen=True)
+class _PricedLines:
+    items: list[dict]
+    tax_rate: float
+    discount: float
+    subtotal: Decimal
+    tax_amount: Decimal
+    total: Decimal
+    metadata: dict
+
+
+def _price_lines(
+    current: dict,
+    line_items: Optional[list[dict]],
+    *,
+    tax_rate: Optional[float] = None,
+    discount_amount: Optional[float] = None,
+) -> _PricedLines:
+    """Price an invoice's lines the one way invoice edits do.
+
+    Replacement lines get freshly calculated amounts; ``needs_hours`` clears
+    only when replacement lines pass ``_line_items_are_billable``.
+    """
+    items = _line_items_with_amounts(
+        line_items if line_items is not None else current["line_items"],
+        overwrite=line_items is not None,
+    )
+    tax_r = tax_rate if tax_rate is not None else float(current["tax_rate"])
+    disc = (
+        discount_amount
+        if discount_amount is not None
+        else float(current["discount_amount"])
+    )
+    metadata = current.get("metadata") or {}
+    if not isinstance(metadata, dict):
+        metadata = {}
+    if (
+        line_items is not None
+        and metadata.get("needs_hours")
+        and _line_items_are_billable(items)
+    ):
+        metadata = {**metadata, "needs_hours": False}
+
+    subtotal = _line_items_subtotal(
+        items,
+        prefer_recorded_amounts=(
+            line_items is None
+            and _has_trusted_commercial_billing_line_amounts(current)
+        ),
+    )
+    tax_amt = subtotal * Decimal(str(tax_r))
+    total = subtotal + tax_amt - Decimal(str(disc))
+    return _PricedLines(items, tax_r, disc, subtotal, tax_amt, total, metadata)
+
+
+_RECURRING_INVOICE_SOURCES = ("monthly_auto", "eom_commercial_billing")
+
+# Columns migration 385 adds; the legacy-period guard applies only once both
+# exist, exactly as update_status has always checked.
+_LEGACY_PERIOD_GUARD_READY_SQL = """
+    SELECT NOT EXISTS (
+        SELECT 1
+        FROM (
+            VALUES
+                ('billing_period'),
+                ('billing_period_legacy_null')
+        ) AS required(column_name)
+        WHERE NOT EXISTS (
+            SELECT 1
+            FROM information_schema.columns AS actual
+            WHERE actual.table_schema = current_schema()
+              AND actual.table_name = 'invoices'
+              AND actual.column_name = required.column_name
+        )
+    )
+"""
+
+
+def _is_quarantined_legacy_recurring(row: Any) -> bool:
+    """A recurring invoice whose billing period migration 385 quarantined.
+
+    Such a void row must never become live again: its period is unknown, so
+    neither the recurring unique index nor a writer's pre-check can see it.
+    """
+    return (
+        row["source"] in _RECURRING_INVOICE_SOURCES
+        and row["billing_period"] is None
+        and bool(row["billing_period_legacy_null"])
+    )
+
+
+# The one query that asks whether a contact+period is already claimed: by a
+# live recurring invoice, or by a reservation that still guards a quarantined
+# historical collision.
+_CONTACT_PERIOD_CLAIM_SQL = """
+    SELECT source, invoice_number FROM invoices
+    WHERE contact_id = $1
+      AND billing_period = $2
+      AND source IN ('monthly_auto', 'eom_commercial_billing')
+      AND status <> 'void'
+    UNION ALL
+    SELECT
+        'quarantined_collision' AS source,
+        'historical billing_period collision for this contact+period -- see invoices.metadata.billing_period_backfill_collision' AS invoice_number
+    FROM invoices_billing_period_reservations
+    WHERE contact_id = $1
+      AND billing_period = $2
+      AND EXISTS (
+          SELECT 1
+          FROM invoices AS quarantined
+          WHERE quarantined.contact_id = invoices_billing_period_reservations.contact_id
+            AND quarantined.billing_period IS NULL
+            AND quarantined.billing_period_legacy_null
+            AND quarantined.status <> 'void'
+            AND quarantined.source IN ('monthly_auto', 'eom_commercial_billing')
+            AND quarantined.metadata->>'billing_period_backfill_collision' = 'true'
+            AND quarantined.metadata->>'billing_period_backfill_candidate_period' =
+                invoices_billing_period_reservations.billing_period
+      )
+    LIMIT 1
+"""
+
+
 class InvoiceRepository:
     """Repository for invoice and payment storage and retrieval."""
 
@@ -397,35 +520,7 @@ class InvoiceRepository:
 
         try:
             row = await pool.fetchrow(
-                """
-                SELECT source, invoice_number FROM invoices
-                WHERE contact_id = $1
-                  AND billing_period = $2
-                  AND source IN ('monthly_auto', 'eom_commercial_billing')
-                  AND status <> 'void'
-                UNION ALL
-                SELECT
-                    'quarantined_collision' AS source,
-                    'historical billing_period collision for this contact+period -- see invoices.metadata.billing_period_backfill_collision' AS invoice_number
-                FROM invoices_billing_period_reservations
-                WHERE contact_id = $1
-                  AND billing_period = $2
-                  AND EXISTS (
-                      SELECT 1
-                      FROM invoices AS quarantined
-                      WHERE quarantined.contact_id = invoices_billing_period_reservations.contact_id
-                        AND quarantined.billing_period IS NULL
-                        AND quarantined.billing_period_legacy_null
-                        AND quarantined.status <> 'void'
-                        AND quarantined.source IN ('monthly_auto', 'eom_commercial_billing')
-                        AND quarantined.metadata->>'billing_period_backfill_collision' = 'true'
-                        AND quarantined.metadata->>'billing_period_backfill_candidate_period' =
-                            invoices_billing_period_reservations.billing_period
-                  )
-                LIMIT 1
-                """,
-                contact_id,
-                billing_period,
+                _CONTACT_PERIOD_CLAIM_SQL, contact_id, billing_period
             )
             return self._row_to_dict(row) if row else None
         except DatabaseUnavailableError:
@@ -490,25 +585,7 @@ class InvoiceRepository:
 
         try:
             legacy_period_guard_ready = bool(
-                await pool.fetchval(
-                    """
-                    SELECT NOT EXISTS (
-                        SELECT 1
-                        FROM (
-                            VALUES
-                                ('billing_period'),
-                                ('billing_period_legacy_null')
-                        ) AS required(column_name)
-                        WHERE NOT EXISTS (
-                            SELECT 1
-                            FROM information_schema.columns AS actual
-                            WHERE actual.table_schema = current_schema()
-                              AND actual.table_name = 'invoices'
-                              AND actual.column_name = required.column_name
-                        )
-                    )
-                    """
-                )
+                await pool.fetchval(_LEGACY_PERIOD_GUARD_READY_SQL)
             )
 
             mutation_guard = ""
@@ -558,9 +635,7 @@ class InvoiceRepository:
                     row
                     and row["status"] == "void"
                     and status != "void"
-                    and row["source"] in ("monthly_auto", "eom_commercial_billing")
-                    and row["billing_period"] is None
-                    and row["billing_period_legacy_null"]
+                    and _is_quarantined_legacy_recurring(row)
                 ):
                     raise DatabaseOperationError(
                         "update invoice status",
@@ -603,31 +678,19 @@ class InvoiceRepository:
             )
 
         # Recalculate amounts if line_items or rates change
-        items = _line_items_with_amounts(
-            line_items if line_items is not None else current["line_items"],
-            overwrite=line_items is not None,
+        priced = _price_lines(
+            current,
+            line_items,
+            tax_rate=tax_rate,
+            discount_amount=discount_amount,
         )
-        tax_r = tax_rate if tax_rate is not None else float(current["tax_rate"])
-        disc = discount_amount if discount_amount is not None else float(current["discount_amount"])
-        metadata = current.get("metadata") or {}
-        if not isinstance(metadata, dict):
-            metadata = {}
-        if (
-            line_items is not None
-            and metadata.get("needs_hours")
-            and _line_items_are_billable(items)
-        ):
-            metadata = {**metadata, "needs_hours": False}
-
-        subtotal = _line_items_subtotal(
-            items,
-            prefer_recorded_amounts=(
-                line_items is None
-                and _has_trusted_commercial_billing_line_amounts(current)
-            ),
-        )
-        tax_amt = subtotal * Decimal(str(tax_r))
-        total = subtotal + tax_amt - Decimal(str(disc))
+        items = priced.items
+        tax_r = priced.tax_rate
+        disc = priced.discount
+        metadata = priced.metadata
+        subtotal = priced.subtotal
+        tax_amt = priced.tax_amount
+        total = priced.total
 
         try:
             row = await pool.fetchrow(
