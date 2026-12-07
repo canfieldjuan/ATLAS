@@ -509,5 +509,5 @@ the sum of `customer_balance` over the returned customers.
 
 | File | LOC |
 |---|---:|
-| `plans/PR-Invoicing-MCP-Small-Model-Contract.md` | 512 |
-| **Total** | **512** |
+| `plans/PR-Invoicing-MCP-Small-Model-Contract.md` | 513 |
+| **Total** | **513** |
