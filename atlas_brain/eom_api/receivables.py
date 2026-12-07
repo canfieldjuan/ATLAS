@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import errno
-import socket
 from datetime import date
 from decimal import Decimal
 from typing import Annotated, Any, Literal, Optional
@@ -34,49 +32,20 @@ from ..services.residential_payment_receipt_delivery import (
 )
 from ..services.eom_lead_ingress import EOM_BUSINESS_CONTEXT_ID
 from ..storage.exceptions import DatabaseUnavailableError
+from ..storage.availability import (
+    DATABASE_UNAVAILABLE_ERRORS as _DATABASE_UNAVAILABLE_ERRORS,
+    is_database_unavailable_error as _is_database_unavailable_error,
+)
 from .auth import require_actor, require_receivables_api
 from .config import funnel_settings
 from .funnel_database import get_eom_funnel_crm_provider, get_eom_funnel_db_pool
 
-_DATABASE_UNAVAILABLE_ERRORS = (
-    DatabaseUnavailableError,
-    asyncpg.PostgresConnectionError,
-    asyncpg.CannotConnectNowError,
-    asyncpg.TooManyConnectionsError,
-    asyncpg.AdminShutdownError,
-    asyncpg.CrashShutdownError,
-)
 _CANONICAL_CUSTOMER_UNAVAILABLE_ERRORS = _DATABASE_UNAVAILABLE_ERRORS + (
     asyncpg.UndefinedTableError,
     asyncpg.UndefinedColumnError,
     asyncpg.InvalidSchemaNameError,
     asyncpg.InsufficientPrivilegeError,
     asyncpg.InvalidAuthorizationSpecificationError,
-)
-_UNAVAILABLE_INTERFACE_PREFIXES = (
-    "connection is closed",
-    "pool is closed",
-    "pool is closing",
-    "pool is not initialized",
-    "pool is being initialized, but not yet ready",
-)
-_UNAVAILABLE_INTERFACE_SUFFIXES = (
-    ": the underlying connection is closed",
-)
-_NETWORK_UNAVAILABLE_ERRNOS = frozenset(
-    {
-        errno.ECONNABORTED,
-        errno.ECONNREFUSED,
-        errno.ECONNRESET,
-        errno.EHOSTDOWN,
-        errno.EHOSTUNREACH,
-        errno.ENETDOWN,
-        errno.ENETRESET,
-        errno.ENETUNREACH,
-        errno.ENOTCONN,
-        errno.EPIPE,
-        errno.ETIMEDOUT,
-    }
 )
 
 router = APIRouter(
@@ -144,26 +113,6 @@ def _allocations(items: list[AllocationRequest]) -> list[dict]:
         {"invoice_id": item.invoice_id, "amount": _dollars(item.amount_cents)}
         for item in items
     ]
-
-
-def _is_database_unavailable_error(exc: Exception) -> bool:
-    if isinstance(exc, _DATABASE_UNAVAILABLE_ERRORS):
-        return True
-    if isinstance(exc, asyncpg.InterfaceError):
-        message = str(exc).casefold()
-        return (
-            any(
-                message.startswith(prefix)
-                for prefix in _UNAVAILABLE_INTERFACE_PREFIXES
-            )
-            or any(
-                message.endswith(suffix)
-                for suffix in _UNAVAILABLE_INTERFACE_SUFFIXES
-            )
-        )
-    if isinstance(exc, (ConnectionError, TimeoutError, socket.gaierror)):
-        return True
-    return isinstance(exc, OSError) and exc.errno in _NETWORK_UNAVAILABLE_ERRNOS
 
 
 def _is_canonical_customer_unavailable_error(exc: Exception) -> bool:
