@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Verify MCP tool-name inventories in CLAUDE.md match @mcp.tool functions."""
+"""Verify MCP tool-name inventories in CLAUDE.md match the tools each server registers."""
 from __future__ import annotations
 
-import ast
 import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _audit_repo_root import audit_repo_root
+from _mcp_tool_registrations import registered_tool_names
 
 REPO_ROOT = audit_repo_root(__file__)
 CLAUDE_MD = REPO_ROOT / "CLAUDE.md"
@@ -60,22 +60,7 @@ def tool_names_in_file(path: Path) -> set[str]:
     if not path.exists():
         return set()
 
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    names: set[str] = set()
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        for decorator in node.decorator_list:
-            target = decorator.func if isinstance(decorator, ast.Call) else decorator
-            if (
-                isinstance(target, ast.Attribute)
-                and target.attr == "tool"
-                and isinstance(target.value, ast.Name)
-                and target.value.id == "mcp"
-            ):
-                names.add(node.name)
-                break
-    return names
+    return set(registered_tool_names(path))
 
 
 def actual_for(file_key: str) -> set[str]:

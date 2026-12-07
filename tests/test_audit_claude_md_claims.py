@@ -40,16 +40,16 @@ def test_header_pattern_requires_tools_token():
     assert auditor.HEADER_PATTERN.search("### Email MCP Server (9 modules)\n") is None
 
 
-def test_count_decorators_missing_file_returns_sentinel(tmp_path):
+def test_count_registered_tools_missing_file_returns_sentinel(tmp_path):
     auditor = load_auditor()
 
-    result = auditor.count_decorators(tmp_path / "missing.py")
+    result = auditor.count_registered_tools(tmp_path / "missing.py")
 
     assert result == auditor.MISSING_FILE
     assert result != -1
 
 
-def test_count_decorators_counts_bare_and_called_tool_decorators(tmp_path):
+def test_count_registered_tools_counts_bare_and_called_tool_decorators(tmp_path):
     auditor = load_auditor()
     server = tmp_path / "server.py"
     server.write_text(
@@ -62,10 +62,10 @@ def test_count_decorators_counts_bare_and_called_tool_decorators(tmp_path):
         encoding="utf-8",
     )
 
-    assert auditor.count_decorators(server) == 2
+    assert auditor.count_registered_tools(server) == 2
 
 
-def test_count_decorators_ignores_similar_non_tool_decorators(tmp_path):
+def test_count_registered_tools_ignores_similar_non_tool_decorators(tmp_path):
     auditor = load_auditor()
     server = tmp_path / "server.py"
     server.write_text(
@@ -81,8 +81,50 @@ def test_count_decorators_ignores_similar_non_tool_decorators(tmp_path):
         encoding="utf-8",
     )
 
-    assert auditor.count_decorators(server) == 1
+    assert auditor.count_registered_tools(server) == 1
 
+
+
+def test_count_registered_tools_counts_add_tool_registrations(tmp_path):
+    """A server that publishes another module's function with mcp.add_tool
+    publishes a tool, under name= when given, else the function's own name."""
+    auditor = load_auditor()
+    server = tmp_path / "server.py"
+    server.write_text(
+        "from . import invoicing_server as _full\n"
+        "mcp.add_tool(_full.get_invoice)\n"
+        "mcp.add_tool(local_function)\n"
+        "mcp.add_tool(_full.list_invoices, name='list_all')\n"
+        "mcp.add_tool(_full.get_invoice)\n"
+        "other.add_tool(_full.not_a_tool)\n"
+        "@mcp.tool()\n"
+        "def beta():\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+
+    assert auditor.count_registered_tools(server) == 4
+    names = auditor.registered_tool_names(server)
+    assert set(names) == {"get_invoice", "local_function", "list_all", "beta"}
+
+
+def test_registered_tool_names_refuses_an_unreadable_add_tool(tmp_path):
+    import pytest
+
+    auditor = load_auditor()
+    server = tmp_path / "server.py"
+    server.write_text("mcp.add_tool(make_tool())\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="cannot read the tool name"):
+        auditor.count_registered_tools(server)
+
+
+def test_invoicing_readonly_server_count_includes_shared_registrations():
+    auditor = load_auditor()
+
+    readonly = auditor.MCP_DIR / "invoicing_readonly_server.py"
+
+    assert auditor.count_registered_tools(readonly) == 8
 
 def test_audit_claims_surfaces_unknown_server_header():
     auditor = load_auditor()

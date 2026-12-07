@@ -200,6 +200,7 @@ def _write_fixture_repo(repo: Path) -> None:
     (repo / "scripts").mkdir(parents=True)
     for name in (
         "_audit_repo_root.py",
+        "_mcp_tool_registrations.py",
         "_pr_change_policy.py",
         "audit_claude_md_claims.py",
         "audit_extracted_manifests.py",
