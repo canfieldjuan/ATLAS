@@ -12,6 +12,7 @@ are swapped by plain assignment and restored.
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 from pathlib import Path
@@ -21,9 +22,29 @@ import pytest
 from mcp.server.fastmcp.exceptions import ToolError
 
 from atlas_brain.mcp import invoicing_readonly_server, invoicing_server
-from atlas_brain.services import crm_provider as crm_provider_mod
-from atlas_brain.storage import database as db_module
-from atlas_brain.storage.repositories import invoice as invoice_repo_mod
+
+
+def _live(name: str):
+    """The module now in ``sys.modules``.
+
+    The tools resolve their CRM provider, repositories and pool through
+    ``sys.modules`` at call time, and an earlier test in a full run can leave a
+    re-imported copy there. A module bound when this file was imported would
+    then be an orphan, and a swap made on it would never reach the tool.
+    """
+    return importlib.import_module(name)
+
+
+def _db():
+    return _live("atlas_brain.storage.database")
+
+
+def _invoice_repos():
+    return _live("atlas_brain.storage.repositories.invoice")
+
+
+def _crm_providers():
+    return _live("atlas_brain.services.crm_provider")
 
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATIONS = ROOT / "atlas_brain" / "storage" / "migrations"
@@ -64,17 +85,17 @@ class _Swap:
 
     def __init__(self):
         self._saved = (
-            db_module._db_pool,
-            invoice_repo_mod._invoice_repo,
-            crm_provider_mod._crm_provider,
+            _db()._db_pool,
+            _invoice_repos()._invoice_repo,
+            _crm_providers()._crm_provider,
             invoicing_server._sent_evidence_transport,
         )
 
     def restore(self):
         (
-            db_module._db_pool,
-            invoice_repo_mod._invoice_repo,
-            crm_provider_mod._crm_provider,
+            _db()._db_pool,
+            _invoice_repos()._invoice_repo,
+            _crm_providers()._crm_provider,
             invoicing_server._sent_evidence_transport,
         ) = self._saved
 
@@ -83,9 +104,9 @@ class _Swap:
 def dead_pool():
     """A real DatabasePool that was never initialized: the incident's state."""
     swap = _Swap()
-    db_module._db_pool = db_module.DatabasePool()
-    invoice_repo_mod._invoice_repo = None
-    crm_provider_mod._crm_provider = None
+    _db()._db_pool = _db().DatabasePool()
+    _invoice_repos()._invoice_repo = None
+    _crm_providers()._crm_provider = None
     invoicing_server._sent_evidence_transport = _UnreachableGmail
     try:
         yield
@@ -169,12 +190,12 @@ async def ledger():
         pool = await asyncpg.create_pool(
             database_url, min_size=1, max_size=3, server_settings={"search_path": schema}
         )
-        wrapped = db_module.DatabasePool()
+        wrapped = _db().DatabasePool()
         wrapped._pool = pool
         wrapped._initialized = True
-        db_module._db_pool = wrapped
-        invoice_repo_mod._invoice_repo = None
-        crm_provider_mod._crm_provider = None
+        _db()._db_pool = wrapped
+        _invoice_repos()._invoice_repo = None
+        _crm_providers()._crm_provider = None
         contact = uuid4()
         await pool.execute(
             "INSERT INTO contacts (id, email) VALUES ($1, 'known@example.test')", contact
@@ -196,12 +217,12 @@ async def test_contact_resolution_three_outcomes(ledger, tool):
     missing = await _call(invoicing_server, tool, {"email": "nobody@example.test"})
     assert missing == {"found": False, "error": "Customer not found", "error_code": "customer_not_found"}
 
-    live_pool = db_module._db_pool
-    db_module._db_pool = db_module.DatabasePool()
+    live_pool = _db()._db_pool
+    _db()._db_pool = _db().DatabasePool()
     try:
         down = await _call(invoicing_server, tool, {"email": "known@example.test"})
     finally:
-        db_module._db_pool = live_pool
+        _db()._db_pool = live_pool
     assert down == DATABASE_UNAVAILABLE
 
 
@@ -213,7 +234,7 @@ class _UnavailableCRM:
 async def test_create_invoice_does_not_drop_the_contact_during_an_outage(ledger):
     """'Not found' creates the invoice without a contact (today's behavior);
     an outage during the contact lookup must not, even with invoices up."""
-    crm_provider_mod._crm_provider = _UnavailableCRM()
+    _crm_providers()._crm_provider = _UnavailableCRM()
     result = await _call(
         invoicing_server,
         "create_invoice",
@@ -224,7 +245,7 @@ async def test_create_invoice_does_not_drop_the_contact_during_an_outage(ledger)
         },
     )
     assert result == DATABASE_UNAVAILABLE
-    assert await db_module.get_db_pool().fetchval("SELECT count(*) FROM invoices") == 0
+    assert await _db().get_db_pool().fetchval("SELECT count(*) FROM invoices") == 0
 
 
 # --- criterion 12: other failures keep "Internal error", now coded --------
@@ -244,7 +265,7 @@ class _ExplodingCRM:
 
 
 async def test_unexpected_error_keeps_internal_error(dead_pool):
-    invoice_repo_mod._invoice_repo = _ExplodingRepo()
+    _invoice_repos()._invoice_repo = _ExplodingRepo()
     assert await _call(invoicing_server, "get_invoice", {"invoice_id": str(uuid4())}) == {
         "found": False,
         "invoice": None,
@@ -262,7 +283,7 @@ async def test_unexpected_error_keeps_internal_error(dead_pool):
 
 
 async def test_unexpected_contact_lookup_failure_is_never_not_found(dead_pool):
-    crm_provider_mod._crm_provider = _ExplodingCRM()
+    _crm_providers()._crm_provider = _ExplodingCRM()
     assert await _call(invoicing_server, "customer_balance", {"email": "someone@example.test"}) == {
         "found": False,
         "balance": None,
@@ -308,7 +329,7 @@ async def test_unsafe_writes_report_outcome_unknown(dead_pool):
     from atlas_brain.storage.repositories import customer_service as service_repo_mod
 
     contact = str(uuid4())
-    invoice_repo_mod._invoice_repo = _OutageOn("create")
+    _invoice_repos()._invoice_repo = _OutageOn("create")
     created = await _call(
         invoicing_server,
         "create_invoice",
@@ -329,13 +350,13 @@ async def test_unsafe_writes_report_outcome_unknown(dead_pool):
     assert service == OUTCOME_UNKNOWN
 
     invoice = _found_invoice()
-    invoice_repo_mod._invoice_repo = _OutageOn("record_payment_with_outcome", lookup=invoice)
+    _invoice_repos()._invoice_repo = _OutageOn("record_payment_with_outcome", lookup=invoice)
     payment = {"invoice_id": str(invoice["id"]), "amount": 10.0}
     assert await _call(invoicing_server, "record_payment", payment) == OUTCOME_UNKNOWN
     keyed = {**payment, "idempotency_key": "outage-retry-key"}
     assert await _call(invoicing_server, "record_payment", keyed) == DATABASE_UNAVAILABLE
 
-    invoice_repo_mod._invoice_repo = _OutageOn("get_by_id")
+    _invoice_repos()._invoice_repo = _OutageOn("get_by_id")
     assert await _call(invoicing_server, "record_payment", payment) == DATABASE_UNAVAILABLE, (
         "an outage before the write began stays retryable"
     )
@@ -378,13 +399,13 @@ async def test_record_payment_refresh_outage_reports_success_once(ledger):
     sent = await _call(invoicing_server, "send_invoice", {"invoice_id": str(invoice_id), "method": "manual"})
     assert sent["success"] is True, "a draft is not open for payment"
 
-    invoice_repo_mod._invoice_repo = _RefreshOutage(invoice_repo_mod.get_invoice_repo())
+    _invoice_repos()._invoice_repo = _RefreshOutage(_invoice_repos().get_invoice_repo())
     result = await _call(invoicing_server, "record_payment", {"invoice_id": str(invoice_id), "amount": 25.0})
 
     assert result["success"] is True
     assert result["invoice_status"] == "unknown"
     assert "retryable" not in result
-    rows = await db_module.get_db_pool().fetchval(
+    rows = await _db().get_db_pool().fetchval(
         "SELECT count(*) FROM invoice_payments WHERE invoice_id = $1", invoice_id
     )
     assert rows == 1

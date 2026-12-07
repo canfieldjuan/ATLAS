@@ -207,6 +207,14 @@ Parked hardening: none.
 - Every database test ran on a throwaway PostgreSQL 16 cluster at
   `127.0.0.1:55439`, with every `ATLAS_DB_*` setting pinned to it; never the
   live database.
+- The unit gate's full run first failed
+  `test_unexpected_contact_lookup_failure_is_never_not_found`, which passes
+  alone. The cause: an earlier test leaves a re-imported
+  `atlas_brain.services.crm_provider` in `sys.modules`, and the test had
+  swapped the orphaned copy it bound at import. Every swap in the file now
+  resolves the module live. Re-running the same file ordering locally (the
+  test files up to this one, CI's database settings): this file has 0
+  failures, and the only change in the failure list is this test passing.
 - Mutation runs, each restored afterwards:
   - contact resolution swallowing every error again: criteria 10 (both
     balance tools), 11 and 12 fail;
@@ -229,8 +237,8 @@ Parked hardening: none.
 | `.github/workflows/atlas_invoicing_checks.yml` | 3 |
 | `atlas_brain/mcp/invoicing_draft_writer_server.py` | 10 |
 | `atlas_brain/mcp/invoicing_server.py` | 285 |
-| `plans/PR-Invoicing-MCP-Outage-Reporting.md` | 236 |
+| `plans/PR-Invoicing-MCP-Outage-Reporting.md` | 244 |
 | `tests/test_invoicing_approve_and_send_selection.py` | 48 |
-| `tests/test_invoicing_mcp_outage_reporting.py` | 417 |
+| `tests/test_invoicing_mcp_outage_reporting.py` | 438 |
 | `tests/test_storage_database_availability.py` | 6 |
-| **Total** | **1005** |
+| **Total** | **1034** |
