@@ -489,21 +489,28 @@ async def create_invoice(
 @mcp.tool()
 async def get_invoice(invoice_id: str) -> str:
     """
-    Fetch an invoice by UUID or invoice number (e.g. INV-2026-0001).
+    Fetch one invoice's full record by UUID or invoice number (e.g. INV-2026-0001).
+
+    Use this for line items and payments. The record includes payment_state,
+    amount_owed, days_past_due (counted to the returned as_of date) and
+    is_test.
     """
     try:
         repo = _repo()
         if _is_uuid(invoice_id):
-            inv = await repo.get_by_id(_uuid.UUID(invoice_id))
+            record = await repo.get_invoice_record(invoice_id=_uuid.UUID(invoice_id))
         else:
-            inv = await repo.get_by_number(invoice_id)
+            record = await repo.get_invoice_record(invoice_number=invoice_id)
 
+        inv = record.invoice
         if inv is None:
             return json.dumps({"found": False, "invoice": None})
 
         payments = await repo.get_payments(inv["id"])
         inv["payments"] = payments
-        return json.dumps({"found": True, "invoice": inv}, default=str)
+        return json.dumps(
+            {"found": True, "as_of": record.as_of.isoformat(), "invoice": inv}, default=str
+        )
     except Exception as exc:
         return _tool_failure_json(exc, "get_invoice", found=False, invoice=None)
 

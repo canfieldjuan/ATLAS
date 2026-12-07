@@ -4,6 +4,7 @@ Invoice repository for billing and payment tracking.
 Provides CRUD operations for invoices and payments stored in PostgreSQL.
 """
 
+import functools
 import hashlib
 import json
 import logging
@@ -362,6 +363,73 @@ def _restore_request_fingerprint(
 
 def _iso(value: Any) -> Optional[str]:
     return value.isoformat() if isinstance(value, (date, datetime)) else value
+
+
+# -- Derived invoice facts (plans/PR-Invoicing-MCP-Small-Model-Contract.md) --
+
+# V5: the marker the test fixtures carry.
+TEST_INVOICE_SOURCE = "test"
+
+_DERIVED_FACT_COLUMNS = (
+    "facts_state.payment_state, facts_owed.amount_owed,"
+    " facts_age.days_past_due, facts_state.is_test"
+)
+
+
+def _open_statuses() -> tuple[str, ...]:
+    # Imported at call time: the receivables service owns the open statuses,
+    # and this module stays importable without it (migration probes).
+    from ...services.receivables import OPEN_INVOICE_STATUSES
+
+    return tuple(OPEN_INVOICE_STATUSES)
+
+
+def _sql_literals(values: Sequence[str]) -> str:
+    """Render fixed vocabulary (module constants, never input) as SQL literals."""
+    return ", ".join("'" + value.replace("'", "''") + "'" for value in values)
+
+
+@functools.lru_cache(maxsize=1)
+def _derived_facts_sql() -> str:
+    """Contract V2 to V5: the one owner of the derived invoice facts.
+
+    Joined to ``invoices i``; ``$1`` is always ``as_of``, the server's current
+    date (the clock the receivables recalculation uses to set ``overdue``).
+    A stored status outside V1, or an open invoice whose ``amount_paid`` is
+    negative, is ``unknown``: no V2 arm describes it, so it is never folded
+    into a known state and is owed nothing here.
+    """
+    open_statuses = _sql_literals(_open_statuses())
+    return f"""
+    CROSS JOIN LATERAL (
+        SELECT CASE
+                   WHEN i.status IN ('draft', 'void') THEN 'not_owed'
+                   WHEN i.status = 'paid' THEN 'paid'
+                   WHEN i.status IN ({open_statuses}) THEN CASE
+                       WHEN i.amount_due <= 0 THEN 'paid'
+                       WHEN i.amount_paid > 0 THEN 'partial'
+                       WHEN i.amount_paid = 0 THEN 'unpaid'
+                       ELSE 'unknown'
+                   END
+                   ELSE 'unknown'
+               END AS payment_state,
+               COALESCE(i.source = {_sql_literals((TEST_INVOICE_SOURCE,))}, false) AS is_test
+    ) facts_state
+    CROSS JOIN LATERAL (
+        SELECT CASE WHEN facts_state.payment_state IN ('unpaid', 'partial')
+                    THEN i.amount_due ELSE 0 END AS amount_owed
+    ) facts_owed
+    CROSS JOIN LATERAL (
+        SELECT CASE WHEN facts_owed.amount_owed > 0 AND i.due_date < $1::date
+                    THEN $1::date - i.due_date ELSE 0 END AS days_past_due
+    ) facts_age
+    """
+
+
+@dataclass(frozen=True)
+class InvoiceRecord:
+    as_of: date
+    invoice: Optional[dict]
 
 
 class InvoiceRepository:
@@ -1166,6 +1234,41 @@ class InvoiceRepository:
         except Exception as e:
             raise DatabaseOperationError("search invoices", e)
 
+    async def get_invoice_record(
+        self,
+        *,
+        invoice_id: Optional[UUID] = None,
+        invoice_number: Optional[str] = None,
+        as_of: Optional[date] = None,
+    ) -> InvoiceRecord:
+        """One full invoice row plus the derived facts (contract V2 to V5)."""
+        if (invoice_id is None) == (invoice_number is None):
+            raise ValueError("pass exactly one of invoice_id or invoice_number")
+        as_of = as_of or date.today()
+        pool = self._get_pool()
+        if not pool.is_initialized:
+            raise DatabaseUnavailableError("get invoice record")
+
+        if invoice_id is not None:
+            where, key = "i.id = $2", invoice_id
+        else:
+            where, key = "lower(i.invoice_number) = lower($2)", invoice_number.strip()
+        try:
+            row = await pool.fetchrow(
+                f"""
+                SELECT i.*, {_DERIVED_FACT_COLUMNS}
+                FROM invoices i {_derived_facts_sql()}
+                WHERE {where}
+                """,
+                as_of,
+                key,
+            )
+        except DatabaseUnavailableError:
+            raise
+        except Exception as e:
+            raise DatabaseOperationError("get invoice record", e)
+        return InvoiceRecord(as_of=as_of, invoice=self._row_to_dict(row) if row else None)
+
     # -- Payments --------------------------------------------------
 
     async def record_payment(
@@ -1399,7 +1502,7 @@ class InvoiceRepository:
                     result[key] = {}
         # Convert Decimal to float for JSON serialization
         for key in ("subtotal", "tax_rate", "tax_amount", "discount_amount",
-                     "total_amount", "amount_paid", "amount_due"):
+                     "total_amount", "amount_paid", "amount_due", "amount_owed"):
             val = result.get(key)
             if isinstance(val, Decimal):
                 result[key] = float(val)
