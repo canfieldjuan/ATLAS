@@ -89,6 +89,11 @@ Max files: 5
     - V5 null source;
     - `get_invoice` dropping `as_of`;
     - `get_invoice` reading the old row.
+  - **Integration marking (Codex review).** Every test that writes the
+    throwaway database carries `@pytest.mark.integration`, so
+    `-m "not integration"` never selects it. Settled by
+    `test_database_tests_are_marked_integration`, which fails when the mark
+    is removed from a database test.
 - Reachability: `get_invoice` is called through `mcp.call_tool` on both
   servers. The oracle runs against the real repository on a throwaway
   schema.
