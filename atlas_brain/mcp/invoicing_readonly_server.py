@@ -73,46 +73,12 @@ async def _oauth_approve(request):
     return await handle_approval_request(_oauth_provider, request)
 
 
-@mcp.tool()
-async def get_invoice(invoice_id: str) -> str:
-    """Fetch an invoice by UUID or invoice number."""
-    return await _full.get_invoice(invoice_id)
-
-
-@mcp.tool()
-async def list_invoices(
-    status: Optional[str] = None,
-    contact_id: Optional[str] = None,
-    business_context_id: Optional[str] = None,
-    limit: int = 50,
-) -> str:
-    """List invoices with optional status/contact/business-context filters."""
-    return await _full.list_invoices(
-        status=status,
-        contact_id=contact_id,
-        business_context_id=business_context_id,
-        limit=limit,
-    )
-
-
-@mcp.tool()
-async def search_invoices(
-    keyword: Optional[str] = None,
-    status: Optional[str] = None,
-    contact_id: Optional[str] = None,
-    from_date: Optional[str] = None,
-    to_date: Optional[str] = None,
-    limit: int = 50,
-) -> str:
-    """Search invoices by keyword, status, contact, or issue-date range."""
-    return await _full.search_invoices(
-        keyword=keyword,
-        status=status,
-        contact_id=contact_id,
-        from_date=from_date,
-        to_date=to_date,
-        limit=limit,
-    )
+# Contract D1 (plans/PR-Invoicing-MCP-Small-Model-Contract.md): the shared
+# invoice read tools are the write server's own functions, so both servers
+# publish one signature, one input schema and one description.
+mcp.add_tool(_full.get_invoice)
+mcp.add_tool(_full.list_invoices)
+mcp.add_tool(_full.search_invoices)
 
 
 @mcp.tool()

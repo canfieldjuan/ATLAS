@@ -25,6 +25,9 @@ Run:
 """
 
 import base64
+import binascii
+import functools
+import hashlib
 import json
 import logging
 import math
@@ -34,9 +37,11 @@ import uuid as _uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Annotated, Any, Literal, Optional, Union
+from typing import Annotated, Any, Callable, Literal, Optional, Union
+from uuid import UUID
 
 from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.utilities.func_metadata import func_metadata
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -47,6 +52,7 @@ from pydantic import (
 )
 
 from ..storage.availability import is_database_unavailable_error
+from ..storage.repositories.invoice import INVOICE_STATUS_FILTERS, InvoiceQuery
 from ._shared_database import shared_database_lifespan
 
 logger = logging.getLogger("atlas.mcp.invoicing")
@@ -483,6 +489,186 @@ async def create_invoice(
 
 
 # ---------------------------------------------------------------------------
+# Shared read model (plans/PR-Invoicing-MCP-Small-Model-Contract.md)
+# ---------------------------------------------------------------------------
+
+# Contract V1 / L5: the status filter is a closed vocabulary, published in the
+# tool schema, owned by the invoice repository.
+InvoiceStatusFilter = Literal[INVOICE_STATUS_FILTERS]
+InvoiceListLimit = Annotated[int, Field(ge=1, le=100)]
+
+# Contract L1: the keys of one list row, in order.
+INVOICE_LIST_ROW_KEYS = (
+    "invoice_number",
+    "customer_name",
+    "status",
+    "payment_state",
+    "amount_owed",
+    "days_past_due",
+    "due_date",
+    "issue_date",
+    "total_amount",
+    "amount_paid",
+    "invoice_id",
+    "contact_id",
+    "reminder_count",
+    "line_item_count",
+    "is_test",
+)
+
+_CURSOR_VERSION = 1
+_INVOICE_CURSOR_KIND = "invoices"
+
+
+def _refusal_json(error_code: str, message: str) -> str:
+    """A request this server will not answer as asked; repeating it cannot help."""
+    return json.dumps(
+        {"success": False, "error_code": error_code, "retryable": False, "error": message}
+    )
+
+
+@functools.cache
+def _argument_model(tool: Callable[..., Any]) -> type[BaseModel]:
+    # The same argument model FastMCP validates an MCP call against.
+    return func_metadata(tool).arg_model
+
+
+def _admit_arguments(
+    tool: Callable[..., Any], arguments: dict[str, Any]
+) -> tuple[Optional[BaseModel], Optional[str]]:
+    """Contract L5: the one admission decision for a read tool's arguments.
+
+    An MCP call is validated by FastMCP before the tool runs; a direct Python
+    call is not, so each read tool revalidates here against the same model and
+    answers ``invalid_argument`` instead of reading a malformed filter as none.
+    """
+    try:
+        return _argument_model(tool).model_validate(arguments), None
+    except ValidationError as exc:
+        problems = "; ".join(
+            f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
+            for error in exc.errors()
+        )
+        return None, _refusal_json("invalid_argument", problems)
+
+
+class _InvalidCursor(ValueError):
+    pass
+
+
+def _query_fingerprint(kind: str, filters: dict[str, Any]) -> str:
+    canonical = json.dumps({"kind": kind, **filters}, sort_keys=True, default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+
+def _encode_cursor(kind: str, fingerprint: str, key: list[str]) -> str:
+    payload = {"v": _CURSOR_VERSION, "k": kind, "f": fingerprint, "key": key}
+    raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _decode_cursor(cursor: str, kind: str, fingerprint: str) -> list[Any]:
+    """Return the keyset position a cursor carries, or raise _InvalidCursor.
+
+    A cursor is bound to the query that issued it: following one with other
+    filters would silently return part of a different list.
+    """
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        raw = base64.b64decode(padded.encode("ascii"), altchars=b"-_", validate=True)
+        payload = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeError, binascii.Error) as exc:
+        raise _InvalidCursor("cursor is not one this server issued") from exc
+    if (
+        not isinstance(payload, dict)
+        or payload.get("v") != _CURSOR_VERSION
+        or payload.get("k") != kind
+        or not isinstance(payload.get("key"), list)
+    ):
+        raise _InvalidCursor("cursor is not one this server issued")
+    if payload.get("f") != fingerprint:
+        raise _InvalidCursor(
+            "cursor belongs to a different query; repeat the same filters, "
+            "or start again without cursor"
+        )
+    return payload["key"]
+
+
+async def _unknown_contact_json(contact_id: Optional[UUID]) -> Optional[str]:
+    """Contract L5: a contact_id that names no contact is not an empty list."""
+    if contact_id is None:
+        return None
+    if await _crm().get_contact(str(contact_id)) is None:
+        return _refusal_json("customer_not_found", "No customer has that contact_id.")
+    return None
+
+
+async def _invoice_list_json(
+    *,
+    status: Optional[str],
+    contact_id: Optional[UUID],
+    business_context_id: Optional[str],
+    keyword: Optional[str],
+    from_date: Optional[date],
+    to_date: Optional[date],
+    include_test: bool,
+    cursor: Optional[str],
+    limit: int,
+) -> str:
+    """Contract L1 to L4: one compact, honestly paged page of invoices."""
+    query = InvoiceQuery(
+        status=status,
+        contact_id=contact_id,
+        business_context_id=business_context_id,
+        keyword=keyword,
+        from_date=from_date,
+        to_date=to_date,
+        include_test=include_test,
+    )
+    fingerprint = _query_fingerprint(
+        _INVOICE_CURSOR_KIND,
+        {
+            "status": status,
+            "contact_id": contact_id,
+            "business_context_id": business_context_id or None,
+            "keyword": keyword or None,
+            "from_date": from_date,
+            "to_date": to_date,
+            "include_test": include_test,
+        },
+    )
+    after = None
+    if cursor is not None:
+        try:
+            created_at, invoice_id = _decode_cursor(cursor, _INVOICE_CURSOR_KIND, fingerprint)
+            after = (datetime.fromisoformat(created_at), UUID(invoice_id))
+        except (ValueError, TypeError, AttributeError) as exc:
+            return _refusal_json("invalid_argument", f"cursor: {exc}")
+    not_found = await _unknown_contact_json(contact_id)
+    if not_found is not None:
+        return not_found
+
+    page = await _repo().list_invoice_page(query, limit=limit, after=after)
+    rows = [{key: row[key] for key in INVOICE_LIST_ROW_KEYS} for row in page.rows]
+    next_cursor = None
+    if page.next_after is not None:
+        last_created_at, last_id = page.next_after
+        next_cursor = _encode_cursor(
+            _INVOICE_CURSOR_KIND, fingerprint, [last_created_at.isoformat(), str(last_id)]
+        )
+    return json.dumps(
+        {
+            "as_of": page.as_of.isoformat(),
+            "invoices": rows,
+            "returned": len(rows),
+            "total_matching": page.total_matching,
+            "has_more": page.has_more,
+            "next_cursor": next_cursor,
+        }
+    )
+
+
+# ---------------------------------------------------------------------------
 # Tool: get_invoice
 # ---------------------------------------------------------------------------
 
@@ -491,9 +677,9 @@ async def get_invoice(invoice_id: str) -> str:
     """
     Fetch one invoice's full record by UUID or invoice number (e.g. INV-2026-0001).
 
-    Use this for line items and payments. The record includes payment_state,
-    amount_owed, days_past_due (counted to the returned as_of date) and
-    is_test.
+    Use this for line items and payments; the list tools return compact rows.
+    The record includes payment_state, amount_owed, days_past_due (counted to
+    the returned as_of date) and is_test.
     """
     try:
         repo = _repo()
@@ -521,32 +707,51 @@ async def get_invoice(invoice_id: str) -> str:
 
 @mcp.tool()
 async def list_invoices(
-    status: Optional[str] = None,
-    contact_id: Optional[str] = None,
+    status: Optional[InvoiceStatusFilter] = None,
+    contact_id: Optional[UUID] = None,
     business_context_id: Optional[str] = None,
-    limit: int = 50,
+    include_test: bool = False,
+    cursor: Optional[str] = None,
+    limit: InvoiceListLimit = 25,
 ) -> str:
     """
-    List invoices with optional filters.
+    List invoices, newest first. Same query as search_invoices without the
+    keyword and date-range filters.
 
-    status: draft | sent | partial | paid | overdue | void
+    status: draft | sent | partial | overdue | paid | void, or open (sent,
+    partial or overdue). contact_id: the customer's CRM UUID.
+
+    Rows are compact; call get_invoice for line items and payments. To add up
+    what is owed, sum amount_owed (0 unless payment_state is unpaid or
+    partial), never total_amount. total_matching counts every matching
+    invoice; while has_more is true, call again with next_cursor and the same
+    filters for the next page. Test fixtures are hidden unless include_test is
+    true.
     """
+    arguments, error = _admit_arguments(list_invoices, {
+        "status": status,
+        "contact_id": contact_id,
+        "business_context_id": business_context_id,
+        "include_test": include_test,
+        "cursor": cursor,
+        "limit": limit,
+    })
+    if error is not None:
+        return error
     try:
-        repo = _repo()
-        cid = _uuid.UUID(contact_id) if contact_id and _is_uuid(contact_id) else None
-
-        invoices = await repo.search(
-            contact_id=cid,
-            status=status,
-            limit=min(limit, 200),
+        return await _invoice_list_json(
+            status=arguments.status,
+            contact_id=arguments.contact_id,
+            business_context_id=arguments.business_context_id,
+            keyword=None,
+            from_date=None,
+            to_date=None,
+            include_test=arguments.include_test,
+            cursor=arguments.cursor,
+            limit=arguments.limit,
         )
-
-        if business_context_id:
-            invoices = [i for i in invoices if i.get("business_context_id") == business_context_id]
-
-        return json.dumps({"invoices": invoices, "count": len(invoices)}, default=str)
     except Exception as exc:
-        return _tool_failure_json(exc, "list_invoices", invoices=[], count=0)
+        return _tool_failure_json(exc, "list_invoices", invoices=[])
 
 
 # ---------------------------------------------------------------------------
@@ -1410,34 +1615,58 @@ async def set_service_status(
 @mcp.tool()
 async def search_invoices(
     keyword: Optional[str] = None,
-    status: Optional[str] = None,
-    contact_id: Optional[str] = None,
-    from_date: Optional[str] = None,
-    to_date: Optional[str] = None,
-    limit: int = 50,
+    status: Optional[InvoiceStatusFilter] = None,
+    contact_id: Optional[UUID] = None,
+    from_date: Optional[date] = None,
+    to_date: Optional[date] = None,
+    business_context_id: Optional[str] = None,
+    include_test: bool = False,
+    cursor: Optional[str] = None,
+    limit: InvoiceListLimit = 25,
 ) -> str:
     """
-    Search invoices by keyword, status, contact, or date range.
+    Search invoices, newest first. Use for keyword or date range; otherwise
+    list_invoices runs the same query.
 
-    keyword: searches invoice number, customer name, notes
-    from_date / to_date: ISO date (YYYY-MM-DD) for issue_date range
+    keyword: matches invoice number, customer name or notes.
+    from_date / to_date: ISO dates (YYYY-MM-DD) bounding issue_date.
+    status: draft | sent | partial | overdue | paid | void, or open (sent,
+    partial or overdue). contact_id: the customer's CRM UUID.
+
+    Rows are compact; call get_invoice for line items and payments. To add up
+    what is owed, sum amount_owed (0 unless payment_state is unpaid or
+    partial), never total_amount. total_matching counts every matching
+    invoice; while has_more is true, call again with next_cursor and the same
+    filters for the next page. Test fixtures are hidden unless include_test is
+    true.
     """
+    arguments, error = _admit_arguments(search_invoices, {
+        "keyword": keyword,
+        "status": status,
+        "contact_id": contact_id,
+        "from_date": from_date,
+        "to_date": to_date,
+        "business_context_id": business_context_id,
+        "include_test": include_test,
+        "cursor": cursor,
+        "limit": limit,
+    })
+    if error is not None:
+        return error
     try:
-        cid = _uuid.UUID(contact_id) if contact_id and _is_uuid(contact_id) else None
-        fd = date.fromisoformat(from_date) if from_date else None
-        td = date.fromisoformat(to_date) if to_date else None
-
-        results = await _repo().search(
-            keyword=keyword,
-            contact_id=cid,
-            status=status,
-            from_date=fd,
-            to_date=td,
-            limit=min(limit, 200),
+        return await _invoice_list_json(
+            status=arguments.status,
+            contact_id=arguments.contact_id,
+            business_context_id=arguments.business_context_id,
+            keyword=arguments.keyword,
+            from_date=arguments.from_date,
+            to_date=arguments.to_date,
+            include_test=arguments.include_test,
+            cursor=arguments.cursor,
+            limit=arguments.limit,
         )
-        return json.dumps({"invoices": results, "count": len(results)}, default=str)
     except Exception as exc:
-        return _tool_failure_json(exc, "search_invoices", invoices=[], count=0)
+        return _tool_failure_json(exc, "search_invoices", invoices=[])
 
 
 # ---------------------------------------------------------------------------

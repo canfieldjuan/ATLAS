@@ -1,8 +1,8 @@
-"""Invoicing MCP read model: the derived invoice facts have one owner.
+"""Invoicing MCP read model: derived facts, compact rows, honest paging.
 
 Accepted contract: plans/PR-Invoicing-MCP-Small-Model-Contract.md (slice 1:
-criterion 1, the get_invoice part of criterion 4, and the derived-fact
-closure). The database tests run the real ``InvoiceRepository`` and the published tools on a
+criteria 1 to 5, the list half of criterion 6, the derived-fact closure, and
+the snapshot mutation). The database tests run the real ``InvoiceRepository`` and the published tools on a
 throwaway schema inside ATLAS_RECEIVABLES_TEST_DATABASE_URL, never the live
 database. Module singletons are swapped by plain assignment, resolved through
 ``sys.modules`` at use time, and restored.
@@ -14,18 +14,27 @@ import ast
 import importlib
 import json
 import os
-from datetime import date, datetime, timedelta
+from contextlib import asynccontextmanager
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
+from mcp.server.fastmcp.exceptions import ToolError
 
 from atlas_brain.mcp import invoicing_readonly_server, invoicing_server
 
 ROOT = Path(__file__).parents[1]
 MIGRATIONS = ROOT / "atlas_brain/storage/migrations"
 AS_OF = date(2026, 12, 7)
+# Contract L1, written out here so a drifted constant cannot pass by agreeing
+# with itself.
+L1_KEYS = [
+    "invoice_number", "customer_name", "status", "payment_state", "amount_owed",
+    "days_past_due", "due_date", "issue_date", "total_amount", "amount_paid",
+    "invoice_id", "contact_id", "reminder_count", "line_item_count", "is_test",
+]
 
 
 def _live(name: str):
@@ -143,10 +152,24 @@ def _repo():
     return _live("atlas_brain.storage.repositories.invoice").get_invoice_repo()
 
 
+def _query(**filters):
+    return _live("atlas_brain.storage.repositories.invoice").InvoiceQuery(**filters)
+
+
 async def _call(server, name: str, arguments: dict) -> dict:
     result = await server.mcp.call_tool(name, arguments)
     content = result[0] if isinstance(result, tuple) else result
     return json.loads(content[0].text)
+
+
+async def _walk(server, name: str, arguments: dict) -> list[dict]:
+    pages, cursor = [], None
+    while True:
+        page = await _call(server, name, {**arguments, **({"cursor": cursor} if cursor else {})})
+        pages.append(page)
+        cursor = page["next_cursor"]
+        if cursor is None:
+            return pages
 
 
 # --- criterion 1: the derived facts match an independent oracle -----------------
@@ -186,6 +209,21 @@ async def test_invoice_derived_facts_match_oracle(ledger):
                         status, seeded["total"], seeded["paid"], due, source, AS_OF
                     )
 
+    listed = {}
+    after = None
+    while True:
+        page = await _repo().list_invoice_page(
+            _query(include_test=True), limit=100, after=after, as_of=AS_OF
+        )
+        for row in page.rows:
+            listed[UUID(row["invoice_id"])] = (
+                row["payment_state"], row["amount_owed"], row["days_past_due"], row["is_test"]
+            )
+        if not page.has_more:
+            break
+        after = page.next_after
+    assert listed == expected
+
     for invoice_id, facts in expected.items():
         record = await _repo().get_invoice_record(invoice_id=invoice_id, as_of=AS_OF)
         invoice = record.invoice
@@ -195,6 +233,205 @@ async def test_invoice_derived_facts_match_oracle(ledger):
         ) == facts, (invoice["status"], invoice["amount_paid"], invoice["due_date"], invoice["source"])
         # V3: amount_owed > 0 exactly when the invoice is unpaid or partial.
         assert (invoice["amount_owed"] > 0) == (invoice["payment_state"] in ("unpaid", "partial"))
+
+
+# --- criterion 2: following next_cursor returns every row exactly once ----------
+
+
+@pytest.mark.parametrize("count", [0, 1, 3, 4, 5, 12])
+async def test_list_paging_walk_returns_every_row_once(ledger, count):
+    limit = 4
+    same_instant = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    seeded = set()
+    for n in range(count):
+        # Half the rows share one created_at, so only the id tie-breaker orders them.
+        created = same_instant if n % 2 else None
+        seeded.add(str((await ledger.invoice(created_at=created))["id"]))
+
+    for server in (invoicing_server, invoicing_readonly_server):
+        pages = await _walk(server, "list_invoices", {"limit": limit})
+        ids = [row["invoice_id"] for page in pages for row in page["invoices"]]
+        assert len(ids) == len(set(ids)) and set(ids) == seeded
+        assert sum(page["returned"] for page in pages) == count
+        assert all(page["total_matching"] == count for page in pages)
+        assert [page["has_more"] for page in pages] == [True] * (len(pages) - 1) + [False]
+        assert all(page["returned"] == limit for page in pages[:-1])
+        # has_more never promises a page that turns out empty.
+        assert len(pages) == max(1, -(-count // limit))
+
+
+class _WriteAfterCount:
+    """Commits one more matching invoice right after the list's count runs."""
+
+    def __init__(self, inner, write):
+        self._inner = inner
+        self._write = write
+
+    async def fetchval(self, query, *args):
+        value = await self._inner.fetchval(query, *args)
+        if "count(*)" in query:
+            await self._write()
+        return value
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+async def test_list_count_and_page_share_one_snapshot(ledger):
+    """The snapshot clause: a write between the count and the page must not
+    make one response disagree with itself."""
+    for _ in range(3):
+        await ledger.invoice()
+    database = _db()
+    live = database._db_pool
+    written = []
+
+    async def write_once():
+        if not written:
+            written.append(await ledger.invoice())
+
+    class _InterleavingPool(database.DatabasePool):
+        @asynccontextmanager
+        async def transaction(self):
+            async with super().transaction() as conn:
+                yield _WriteAfterCount(conn, write_once)
+
+        async def fetchval(self, query, *args):
+            return await _WriteAfterCount(super(), write_once).fetchval(query, *args)
+
+    probe = _InterleavingPool()
+    probe._pool = live._pool
+    probe._initialized = True
+    database._db_pool = probe
+    try:
+        page = await _call(invoicing_server, "list_invoices", {"limit": 100})
+    finally:
+        database._db_pool = live
+    assert written, "the probe never ran; it must interleave with the list"
+    assert page["returned"] == page["total_matching"] == 3
+    after = await _call(invoicing_server, "list_invoices", {"limit": 100})
+    assert after["returned"] == after["total_matching"] == 4
+
+
+# --- criterion 3: every filter runs before the limit ------------------------------
+
+
+async def test_list_filters_apply_before_limit(ledger):
+    base = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    # The ten newest rows match none of the probes below; matches sit past page one.
+    for n in range(10):
+        await ledger.invoice(status="paid", paid="100.00", context="ctx-other",
+                             created_at=base + timedelta(hours=100 - n))
+    oracle_context, oracle_open, oracle_test, oracle_keyword = 0, 0, 0, 0
+    for n in range(14):
+        status = ("sent", "partial", "overdue", "void")[n % 4]
+        source = "test" if n % 5 == 0 else None
+        seeded = await ledger.invoice(
+            status=status, context="ctx-b" if n % 2 else "ctx-c", source=source,
+            customer="Needle Co" if n % 3 == 0 else "Hay Co",
+            issue=date(2026, 10, 1) + timedelta(days=n),
+            created_at=base + timedelta(hours=50 - n),
+        )
+        hidden = seeded["source"] == "test"
+        oracle_context += (n % 2 == 1) and not hidden
+        oracle_open += (status != "void") and not hidden
+        oracle_test += 1
+        oracle_keyword += (n % 3 == 0) and date(2026, 10, 3) <= date(2026, 10, 1) + timedelta(days=n) <= date(2026, 10, 12) and not hidden
+
+    probes = (
+        ("list_invoices", {"business_context_id": "ctx-b"}, oracle_context),
+        ("list_invoices", {"status": "open"}, oracle_open),
+        ("list_invoices", {"include_test": True, "business_context_id": "ctx-b"}, 7),
+        ("search_invoices", {"keyword": "needle", "from_date": "2026-10-03", "to_date": "2026-10-12"}, oracle_keyword),
+    )
+    for tool, filters, expected in probes:
+        pages = await _walk(invoicing_server, tool, {**filters, "limit": 3})
+        assert pages[0]["total_matching"] == expected, (tool, filters)
+        assert sum(page["returned"] for page in pages) == expected, (tool, filters)
+    everything = await _walk(invoicing_server, "list_invoices", {"include_test": True, "limit": 3})
+    assert everything[0]["total_matching"] == 10 + oracle_test
+
+
+# --- criterion 4 (lists): compact rows --------------------------------------------
+
+
+async def test_list_rows_are_compact(ledger):
+    contact_id = await ledger.contact()
+    await ledger.invoice(contact_id=contact_id, paid="40.00", due=AS_OF - timedelta(days=3), items=31)
+
+    listed = await _call(invoicing_server, "list_invoices", {})
+    (row,) = listed["invoices"]
+    assert list(row) == L1_KEYS
+    assert row["line_item_count"] == 31
+    assert isinstance(row["amount_owed"], float) and isinstance(row["total_amount"], float)
+    assert row["due_date"] == (AS_OF - timedelta(days=3)).isoformat()
+    assert date.fromisoformat(listed["as_of"]) == date.today()
+
+
+# --- criterion 5: the schema rejects what the tools cannot answer ----------------
+
+
+@pytest.mark.parametrize("server", [invoicing_server, invoicing_readonly_server])
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("list_invoices", {"status": "unpaid"}),
+        ("list_invoices", {"contact_id": "not-a-uuid"}),
+        ("list_invoices", {"limit": 0}),
+        ("list_invoices", {"limit": 101}),
+        ("search_invoices", {"from_date": "11/01/2026"}),
+        ("search_invoices", {"status": "unpaid"}),
+    ],
+)
+async def test_read_tool_schemas_reject_unanswerable_input(server, tool, arguments):
+    with pytest.raises(ToolError):
+        await server.mcp.call_tool(tool, arguments)
+
+
+async def test_read_tools_answer_bad_cursor_and_unknown_customer(ledger):
+    for _ in range(3):
+        await ledger.invoice()
+    first = await _call(invoicing_server, "list_invoices", {"limit": 2})
+    cursor = first["next_cursor"]
+    for bad in (cursor[:-3] + "!!!", "not-a-cursor", cursor[::-1]):
+        refused = await _call(invoicing_server, "list_invoices", {"limit": 2, "cursor": bad})
+        assert refused["error_code"] == "invalid_argument" and refused["retryable"] is False
+    other_query = await _call(invoicing_server, "list_invoices", {"limit": 2, "status": "open", "cursor": cursor})
+    assert other_query["error_code"] == "invalid_argument"
+    assert "different query" in other_query["error"]
+
+    stranger = str(uuid4())
+    for tool in ("list_invoices", "search_invoices"):
+        refused = await _call(invoicing_server, tool, {"contact_id": stranger})
+        assert refused == {
+            "success": False,
+            "error_code": "customer_not_found",
+            "retryable": False,
+            "error": "No customer has that contact_id.",
+        }
+
+    # Direct Python callers get the same admission, answered as invalid_argument.
+    for arguments in ({"status": "unpaid"}, {"contact_id": "not-a-uuid"}, {"limit": 0}):
+        direct = json.loads(await invoicing_server.list_invoices(**arguments))
+        assert direct["error_code"] == "invalid_argument" and direct["retryable"] is False
+    direct = json.loads(await invoicing_server.search_invoices(from_date="11/01/2026"))
+    assert direct["error_code"] == "invalid_argument"
+
+
+# --- criterion 6 (lists): test rows hidden unless asked for ----------------------
+
+
+async def test_test_rows_hidden_from_lists(ledger):
+    real = await ledger.invoice()
+    fixture = await ledger.invoice(source="test")
+
+    for tool in ("list_invoices", "search_invoices"):
+        default = await _call(invoicing_server, tool, {})
+        assert [r["invoice_id"] for r in default["invoices"]] == [str(real["id"])]
+        assert default["total_matching"] == 1
+        shown = await _call(invoicing_server, tool, {"include_test": True})
+        flags = {r["invoice_id"]: r["is_test"] for r in shown["invoices"]}
+        assert flags == {str(fixture["id"]): True, str(real["id"]): False}
 
 
 # --- criterion 4 (get_invoice): the full record plus the derived facts ----------

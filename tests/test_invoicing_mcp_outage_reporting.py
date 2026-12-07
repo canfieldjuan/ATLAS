@@ -275,7 +275,6 @@ async def test_unexpected_error_keeps_internal_error(dead_pool):
     }
     assert await _call(invoicing_server, "list_invoices", {}) == {
         "invoices": [],
-        "count": 0,
         "error": "Internal error",
         "error_code": "internal_error",
         "retryable": False,
