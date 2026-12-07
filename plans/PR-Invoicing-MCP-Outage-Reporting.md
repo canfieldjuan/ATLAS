@@ -39,7 +39,7 @@ repeat an effect.
 
 Ownership lane: mcp/shared-db-lifecycle
 Slice phase: Production hardening
-Max files: 6
+Max files: 7
 
 1. `atlas_brain/mcp/invoicing_server.py`:
    - `_DATABASE_UNAVAILABLE_RESPONSE`, `_database_unavailable_json` and
@@ -69,6 +69,9 @@ Max files: 6
      now also requires the invoicing MCP to import the shared classifier;
    - two `approve_and_send` tests in
      `tests/test_invoicing_approve_and_send_selection.py`.
+5. `.github/workflows/atlas_invoicing_checks.yml`: the new test file joins
+   both triggers and the PostgreSQL-backed MCP step, so criteria 11 and 18
+   run against a real database in CI (Codex review).
 
 ### Review Contract
 
@@ -147,6 +150,7 @@ pick this up only on an operator-approved cutover and restart.
 
 ### Files touched
 
+- `.github/workflows/atlas_invoicing_checks.yml`
 - `atlas_brain/mcp/invoicing_draft_writer_server.py`
 - `atlas_brain/mcp/invoicing_server.py`
 - `plans/PR-Invoicing-MCP-Outage-Reporting.md`
@@ -222,10 +226,11 @@ Parked hardening: none.
 
 | File | LOC |
 |---|---:|
+| `.github/workflows/atlas_invoicing_checks.yml` | 3 |
 | `atlas_brain/mcp/invoicing_draft_writer_server.py` | 10 |
 | `atlas_brain/mcp/invoicing_server.py` | 285 |
-| `plans/PR-Invoicing-MCP-Outage-Reporting.md` | 231 |
+| `plans/PR-Invoicing-MCP-Outage-Reporting.md` | 236 |
 | `tests/test_invoicing_approve_and_send_selection.py` | 48 |
 | `tests/test_invoicing_mcp_outage_reporting.py` | 417 |
 | `tests/test_storage_database_availability.py` | 6 |
-| **Total** | **997** |
+| **Total** | **1005** |

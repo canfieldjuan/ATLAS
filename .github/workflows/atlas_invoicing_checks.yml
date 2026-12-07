@@ -105,6 +105,7 @@ on:
       - "tests/test_invoicing_mcp_line_items.py"
       - "tests/test_invoicing_restore_voided_invoice.py"
       - "tests/test_mcp_shared_database.py"
+      - "tests/test_invoicing_mcp_outage_reporting.py"
       - "tests/test_invoicing_approve_and_send_selection.py"
       - "tests/test_eom_render_profile.py"
       - "render.eom.yaml"
@@ -211,6 +212,7 @@ on:
       - "tests/test_invoicing_mcp_line_items.py"
       - "tests/test_invoicing_restore_voided_invoice.py"
       - "tests/test_mcp_shared_database.py"
+      - "tests/test_invoicing_mcp_outage_reporting.py"
       - "tests/test_invoicing_approve_and_send_selection.py"
       - "tests/test_eom_render_profile.py"
       - "render.eom.yaml"
@@ -309,6 +311,7 @@ jobs:
             tests/test_invoicing_mcp_line_items.py \
             tests/test_invoicing_restore_voided_invoice.py \
             tests/test_mcp_shared_database.py \
+            tests/test_invoicing_mcp_outage_reporting.py \
             -q
 
       # approve_and_send selection and note behaviour through the published MCP
