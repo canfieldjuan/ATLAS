@@ -12,12 +12,12 @@ from __future__ import annotations
 import logging
 import sys
 from collections.abc import Mapping, Sequence
-from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Protocol
 from urllib.parse import quote
 
 from mcp.server.fastmcp import FastMCP
+from ._shared_database import shared_database_lifespan
 
 from extracted_content_pipeline.deflection_report_access import (
     DeflectionDeltaReadError,
@@ -80,15 +80,7 @@ class ConfiguredContentOpsDeflectionAccountResolver:
         return _clean(settings.mcp.content_ops_deflection_readonly_account_id) or None
 
 
-@asynccontextmanager
-async def _lifespan(server):
-    """Initialize DB pool on startup, close on shutdown."""
-    from ..storage.database import close_database, init_database
-
-    await init_database()
-    logger.info("Read-only Content Ops deflection MCP: DB pool initialized")
-    yield
-    await close_database()
+_lifespan = shared_database_lifespan()
 
 
 mcp = FastMCP(
@@ -494,7 +486,7 @@ def _int(value: Any) -> int:
 
 if __name__ == "__main__":
     if "--sse" in sys.argv:
-        import anyio
+        from ._shared_database import run_http_with_shared_database
         import uvicorn
         from mcp.server.transport_security import TransportSecuritySettings
         from ..config import settings
@@ -511,16 +503,15 @@ if __name__ == "__main__":
             enable_dns_rebinding_protection=False,
         )
 
-        async def _serve():
-            config = uvicorn.Config(
+        run_http_with_shared_database(
+            uvicorn.Config(
                 _streamable_http_app(),
                 host=host,
                 port=port,
                 log_level="info",
             )
-            server = uvicorn.Server(config)
-            await server.serve()
-
-        anyio.run(_serve)
+        )
     else:
-        mcp.run(transport="stdio")
+        from ._shared_database import run_stdio_with_shared_database
+
+        run_stdio_with_shared_database(mcp)

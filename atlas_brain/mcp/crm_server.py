@@ -35,12 +35,13 @@ import json
 import logging
 import sys
 import uuid as _uuid
-from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Optional
 
 from mcp.server.fastmcp import FastMCP
+
+from ._shared_database import shared_database_lifespan
 
 logger = logging.getLogger("atlas.mcp.crm")
 
@@ -48,18 +49,13 @@ logger = logging.getLogger("atlas.mcp.crm")
 SCOPED_MAILBOX_MIGRATIONS = ("350_scoped_mailbox_credentials",)
 
 
-@asynccontextmanager
-async def _database_lifespan(
-    *,
-    init_database_fn,
-    get_db_pool_fn,
-    run_migrations_fn,
-    close_database_fn,
-):
-    """Initialize the DB pool and apply this server's prerequisite migration.
+async def _prepare_crm_database(pool, *, run_migrations_fn) -> None:
+    """Apply this server's prerequisite migration once per process.
 
-    Parameterized like the invoicing MCP's lifespan so tests drive it with
-    edge fakes instead of monkeypatching storage internals.
+    Runs through the shared MCP database owner (``_shared_database``), which
+    initializes the pool first and never closes it per session. Parameterized
+    so tests drive it with edge fakes instead of monkeypatching storage
+    internals.
 
     Only ``350_scoped_mailbox_credentials`` is applied, not the whole chain.
     Two reasons, and the first is a hard blocker:
@@ -78,42 +74,31 @@ async def _database_lifespan(
     state (the row is absent, so scoped inbox reads are omitted). It must not
     take contacts, tickets and appointments down with it.
     """
-    try:
-        await init_database_fn()
-        pool = get_db_pool_fn()
-        if pool.is_initialized:
-            try:
-                await run_migrations_fn(pool, only=SCOPED_MAILBOX_MIGRATIONS)
-                logger.info("CRM MCP: DB pool initialized and migrated")
-            except Exception as exc:
-                logger.warning(
-                    "CRM MCP: prerequisite migration failed (%s); scoped Gmail "
-                    "bindings will be unavailable until it is applied. Other "
-                    "CRM tools are unaffected.",
-                    type(exc).__name__,
-                )
-        else:
+    if pool.is_initialized:
+        try:
+            await run_migrations_fn(pool, only=SCOPED_MAILBOX_MIGRATIONS)
+            logger.info("CRM MCP: DB pool initialized and migrated")
+        except Exception as exc:
             logger.warning(
-                "CRM MCP: DB pool not initialized (persistence disabled?); "
-                "migrations skipped -- scoped Gmail bindings will be unavailable"
+                "CRM MCP: prerequisite migration failed (%s); scoped Gmail "
+                "bindings will be unavailable until it is applied. Other "
+                "CRM tools are unaffected.",
+                type(exc).__name__,
             )
-        yield
-    finally:
-        await close_database_fn()
+    else:
+        logger.warning(
+            "CRM MCP: DB pool not initialized (persistence disabled?); "
+            "migrations skipped -- scoped Gmail bindings will be unavailable"
+        )
 
 
-@asynccontextmanager
-async def _lifespan(server):
-    from ..storage.database import init_database, close_database, get_db_pool
+async def _prepare(pool) -> None:
     from ..storage.migrations import run_migrations
 
-    async with _database_lifespan(
-        init_database_fn=init_database,
-        get_db_pool_fn=get_db_pool,
-        run_migrations_fn=run_migrations,
-        close_database_fn=close_database,
-    ):
-        yield
+    await _prepare_crm_database(pool, run_migrations_fn=run_migrations)
+
+
+_lifespan = shared_database_lifespan(_prepare)
 
 
 mcp = FastMCP(
@@ -1596,10 +1581,16 @@ if __name__ == "__main__":
     transport = "sse" if "--sse" in sys.argv else "stdio"
     if transport == "sse":
         from ..config import settings
-        from .auth import run_sse_with_auth
+        from ._shared_database import run_http_with_shared_database
+        from .auth import sse_uvicorn_config
 
         mcp.settings.host = settings.mcp.host
         mcp.settings.port = settings.mcp.crm_port
-        run_sse_with_auth(mcp, settings.mcp.host, settings.mcp.crm_port)
+        run_http_with_shared_database(
+            sse_uvicorn_config(mcp, settings.mcp.host, settings.mcp.crm_port),
+            _prepare,
+        )
     else:
-        mcp.run(transport="stdio")
+        from ._shared_database import run_stdio_with_shared_database
+
+        run_stdio_with_shared_database(mcp, _prepare)

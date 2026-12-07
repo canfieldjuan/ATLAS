@@ -5,15 +5,13 @@ Accepted contract: plans/PR-MCP-Shared-Database-Lifecycle.md (Slice A).
 The database-backed tests serve the real read-only invoicing app through the
 owner's HTTP runner on an ephemeral port, with the real ``DatabasePool``
 pointed at a throwaway schema inside ATLAS_RECEIVABLES_TEST_DATABASE_URL, and
-drive it with the SDK's own MCP clients.
-
-This slice (A1) moves the three invoicing servers to the owner. The other
-pool-using servers, the SSE runner and the structural closure scans follow in
-the next slice (plans/PR-MCP-Shared-Pool-Owner.md, Deferred).
+drive it with the SDK's own MCP clients. The structural tests scan every
+module under ``atlas_brain/mcp`` so both module classes stay closed.
 """
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import functools
 import json
@@ -163,6 +161,18 @@ async def _streamable_session(stack: AsyncExitStack, url: str):
     return session
 
 
+async def _sse_session(stack: AsyncExitStack, url: str):
+    from mcp import ClientSession
+    from mcp.client.sse import sse_client
+
+    read, write = await stack.enter_async_context(
+        sse_client(f"{url}/sse", headers={"Authorization": f"Bearer {TOKEN}"})
+    )
+    session = await stack.enter_async_context(ClientSession(read, write))
+    await session.initialize()
+    return session
+
+
 async def _list_invoices(session) -> dict:
     result = await session.call_tool("list_invoices", {})
     return json.loads(result.content[0].text)
@@ -203,7 +213,7 @@ async def _observed_session_exits(server):
         lowlevel.lifespan = real_lifespan
 
 
-# --- criterion 1: a session ending keeps the pool for the others ---------
+# --- criteria 1 and 2: a session ending keeps the pool for the others ------
 
 
 async def test_session_end_keeps_shared_pool_for_other_sessions(throwaway_database):
@@ -229,6 +239,30 @@ async def test_session_end_keeps_shared_pool_for_other_sessions(throwaway_databa
             assert await _list_invoices(session_b) == EMPTY_LIST
             assert db_module.get_db_pool()._pool is pool_before
             assert db_module.get_db_pool().is_initialized
+
+
+async def test_sse_session_end_keeps_shared_pool(throwaway_database):
+    from atlas_brain.mcp.auth import sse_uvicorn_config
+
+    db_module = throwaway_database
+    # The SSE runner's own config builder: the same app and auth middleware.
+    app = sse_uvicorn_config(invoicing_readonly_server.mcp, "127.0.0.1", 0).app
+
+    async with _observed_session_exits(invoicing_readonly_server.mcp) as exits, _serving(app) as (
+        url,
+        _server,
+        _task,
+    ):
+        pool_before = db_module.get_db_pool()._pool
+        async with AsyncExitStack() as stack_b:
+            session_b = await _sse_session(stack_b, url)
+            async with AsyncExitStack() as stack_a:
+                session_a = await _sse_session(stack_a, url)
+                assert await _list_invoices(session_a) == EMPTY_LIST
+            await _eventually(lambda: exits == ["exit"], "session A's lifespan exit")
+
+            assert await _list_invoices(session_b) == EMPTY_LIST
+            assert db_module.get_db_pool()._pool is pool_before
 
 
 # --- criterion 3: concurrent session starts create one pool ---------------
@@ -534,3 +568,106 @@ async def test_owner_close_is_idempotent(fresh_owner):
     await fresh_owner.owner.close()
     await fresh_owner.owner.close()
     assert fresh_owner.events == ["init", "close"]
+
+
+# --- criterion 8: both module classes stay closed -------------------------
+
+_POOL_LIFECYCLE_NAMES = {"init_database", "close_database", "DatabasePool"}
+_BYPASS_CALLS = {"run_sse_with_auth"}
+
+
+def _module_sources():
+    for path in sorted(MCP_DIR.rglob("*.py")):
+        if path.name != "_shared_database.py":
+            yield path, path.read_text(encoding="utf-8")
+
+
+def _pool_lifecycle_violations(source: str) -> list[str]:
+    """Any reference to the pool's open/close API outside the owner."""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Name) and node.id in _POOL_LIFECYCLE_NAMES:
+            found.append(node.id)
+        elif isinstance(node, ast.Attribute) and node.attr in _POOL_LIFECYCLE_NAMES:
+            found.append(node.attr)
+        elif isinstance(node, ast.alias) and node.name in _POOL_LIFECYCLE_NAMES:
+            found.append(node.name)
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in {"initialize", "close"}
+            and isinstance(node.func.value, ast.Call)
+            and getattr(node.func.value.func, "id", getattr(node.func.value.func, "attr", "")) == "get_db_pool"
+        ):
+            found.append(f"get_db_pool().{node.func.attr}")
+    return found
+
+
+def _uses_shared_pool(source: str) -> bool:
+    """The entry-point class: lifespans from the owner, directly or reused."""
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id == "shared_database_lifespan":
+            return True
+        if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "FastMCP":
+            for kw in node.keywords:
+                if kw.arg == "lifespan" and isinstance(kw.value, ast.Attribute) and kw.value.attr == "_lifespan":
+                    return True
+    return False
+
+
+def _entry_point_bypasses(source: str) -> list[str]:
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = getattr(func, "id", None)
+        if name in _BYPASS_CALLS:
+            found.append(name)
+        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+            if func.value.id == "uvicorn" and func.attr in {"run", "Server"}:
+                found.append(f"uvicorn.{func.attr}")
+            if func.value.id == "mcp" and func.attr in {"run", "run_stdio_async", "run_sse_async", "run_streamable_http_async"}:
+                found.append(f"mcp.{func.attr}")
+            if func.value.id == "anyio" and func.attr == "run":
+                found.append("anyio.run")
+    return found
+
+
+def test_only_shared_owner_manages_mcp_pool():
+    owner_source = (MCP_DIR / "_shared_database.py").read_text(encoding="utf-8")
+    assert _pool_lifecycle_violations(owner_source), "the scan must see the owner's own calls"
+    assert _pool_lifecycle_violations("async def f():\n    await close_database()\n") == ["close_database"]
+    assert _pool_lifecycle_violations("get_db_pool().close()\n") == ["get_db_pool().close"]
+
+    violations = {
+        str(path.relative_to(ROOT)): hits
+        for path, source in _module_sources()
+        if (hits := _pool_lifecycle_violations(source))
+    }
+    assert violations == {}
+
+
+def test_shared_database_entry_points_use_owner():
+    assert _entry_point_bypasses("if x:\n    mcp.run(transport='stdio')\n") == ["mcp.run"]
+    assert _entry_point_bypasses("uvicorn.run(app)\n") == ["uvicorn.run"]
+    assert _uses_shared_pool("mcp = FastMCP('x', lifespan=other._lifespan)\n")
+    assert not _uses_shared_pool("mcp = FastMCP('x', lifespan=_lifespan)\n")
+
+    members = {}
+    for path, source in _module_sources():
+        if _uses_shared_pool(source):
+            members[str(path.relative_to(MCP_DIR))] = _entry_point_bypasses(source)
+    # The derived class includes today's thirteen pool-using servers.
+    assert {
+        "invoicing_server.py",
+        "invoicing_readonly_server.py",
+        "invoicing_draft_writer_server.py",
+        "crm_server.py",
+        "content_ops_marketer_verify_chatgpt_adapter_server.py",
+        "b2b/server.py",
+    } <= set(members)
+    assert len(members) >= 13
+    assert {name: hits for name, hits in members.items() if hits} == {}
+    assert "twilio_server.py" not in members, "no database, keeps its own runner"

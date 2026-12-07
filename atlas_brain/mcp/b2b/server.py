@@ -7,22 +7,14 @@ Usage:
 """
 
 import sys
-from contextlib import asynccontextmanager
 
 from mcp.server.fastmcp import FastMCP
+from atlas_brain.mcp._shared_database import shared_database_lifespan
 
 from ._shared import logger
 
 
-@asynccontextmanager
-async def _lifespan(server):
-    """Initialize DB pool on startup, close on shutdown."""
-    from atlas_brain.storage.database import init_database, close_database
-
-    await init_database()
-    logger.info("B2B Churn MCP: DB pool initialized")
-    yield
-    await close_database()
+_lifespan = shared_database_lifespan()
 
 
 mcp = FastMCP(
@@ -104,13 +96,18 @@ def main():
     transport = "sse" if "--sse" in sys.argv else "stdio"
     if transport == "sse":
         from atlas_brain.config import settings
-        from atlas_brain.mcp.auth import run_sse_with_auth
+        from atlas_brain.mcp._shared_database import run_http_with_shared_database
+        from atlas_brain.mcp.auth import sse_uvicorn_config
 
         mcp.settings.host = settings.mcp.host
         mcp.settings.port = settings.mcp.b2b_churn_port
-        run_sse_with_auth(mcp, settings.mcp.host, settings.mcp.b2b_churn_port)
+        run_http_with_shared_database(
+            sse_uvicorn_config(mcp, settings.mcp.host, settings.mcp.b2b_churn_port)
+        )
     else:
-        mcp.run(transport="stdio")
+        from atlas_brain.mcp._shared_database import run_stdio_with_shared_database
+
+        run_stdio_with_shared_database(mcp)
 
 
 if __name__ == "__main__":
