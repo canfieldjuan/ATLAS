@@ -32,6 +32,7 @@ import json
 import logging
 import math
 import os
+import re
 import sys
 import uuid as _uuid
 from dataclasses import dataclass
@@ -45,6 +46,7 @@ from mcp.server.fastmcp.utilities.func_metadata import func_metadata
 from pydantic import (
     AfterValidator,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     TypeAdapter,
@@ -495,7 +497,34 @@ async def create_invoice(
 # Contract V1 / L5: the status filter is a closed vocabulary, published in the
 # tool schema, owned by the invoice repository.
 InvoiceStatusFilter = Literal[INVOICE_STATUS_FILTERS]
-InvoiceListLimit = Annotated[int, Field(ge=1, le=100)]
+
+_ISO_DATE_TEXT = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _refuse_boolean(value: Any) -> Any:
+    """JSON true/false are not numbers; pydantic's lax int would read them as 1/0."""
+    if isinstance(value, bool):
+        raise ValueError("must be a number, not true or false")
+    return value
+
+
+def _iso_date(value: Any) -> Any:
+    """Contract L5: a date filter is an ISO date, YYYY-MM-DD.
+
+    A date object (a direct Python call) passes. A date and time, a timestamp,
+    a week date or a compact date is refused rather than reinterpreted.
+    """
+    if isinstance(value, datetime):
+        raise ValueError("must be a date (YYYY-MM-DD), not a date and time")
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str) and _ISO_DATE_TEXT.fullmatch(value):
+        return date.fromisoformat(value)
+    raise ValueError("must be an ISO date (YYYY-MM-DD)")
+
+
+InvoiceListLimit = Annotated[int, Field(ge=1, le=100), BeforeValidator(_refuse_boolean)]
+IsoDate = Annotated[date, BeforeValidator(_iso_date)]
 
 # Contract L1: the keys of one list row, in order.
 INVOICE_LIST_ROW_KEYS = (
@@ -581,7 +610,8 @@ def _decode_cursor(cursor: str, kind: str, fingerprint: str) -> list[Any]:
         raise _InvalidCursor("cursor is not one this server issued") from exc
     if (
         not isinstance(payload, dict)
-        or payload.get("v") != _CURSOR_VERSION
+        or type(payload.get("v")) is not int
+        or payload["v"] != _CURSOR_VERSION
         or payload.get("k") != kind
         or not isinstance(payload.get("key"), list)
     ):
@@ -592,6 +622,24 @@ def _decode_cursor(cursor: str, kind: str, fingerprint: str) -> list[Any]:
             "or start again without cursor"
         )
     return payload["key"]
+
+
+def _cursor_position(cursor: str, fingerprint: str) -> tuple[datetime, UUID]:
+    """The one admission of an invoice-list cursor: its (created_at, id) position.
+
+    Only a cursor this server issued for this query is admitted: base64url
+    JSON, version 1, kind "invoices", this query's fingerprint, and a key of a
+    timezone-aware ISO timestamp and a UUID.
+    """
+    key = _decode_cursor(cursor, _INVOICE_CURSOR_KIND, fingerprint)
+    try:
+        created_at, invoice_id = key
+        position = (datetime.fromisoformat(created_at), UUID(invoice_id))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise _InvalidCursor("cursor is not one this server issued") from exc
+    if position[0].tzinfo is None:
+        raise _InvalidCursor("cursor is not one this server issued")
+    return position
 
 
 async def _unknown_contact_json(contact_id: Optional[UUID]) -> Optional[str]:
@@ -640,9 +688,8 @@ async def _invoice_list_json(
     after = None
     if cursor is not None:
         try:
-            created_at, invoice_id = _decode_cursor(cursor, _INVOICE_CURSOR_KIND, fingerprint)
-            after = (datetime.fromisoformat(created_at), UUID(invoice_id))
-        except (ValueError, TypeError, AttributeError) as exc:
+            after = _cursor_position(cursor, fingerprint)
+        except _InvalidCursor as exc:
             return _refusal_json("invalid_argument", f"cursor: {exc}")
     not_found = await _unknown_contact_json(contact_id)
     if not_found is not None:
@@ -1617,8 +1664,8 @@ async def search_invoices(
     keyword: Optional[str] = None,
     status: Optional[InvoiceStatusFilter] = None,
     contact_id: Optional[UUID] = None,
-    from_date: Optional[date] = None,
-    to_date: Optional[date] = None,
+    from_date: Optional[IsoDate] = None,
+    to_date: Optional[IsoDate] = None,
     business_context_id: Optional[str] = None,
     include_test: bool = False,
     cursor: Optional[str] = None,

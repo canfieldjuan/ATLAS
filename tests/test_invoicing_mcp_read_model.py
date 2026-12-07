@@ -11,7 +11,9 @@ database. Module singletons are swapped by plain assignment, resolved through
 from __future__ import annotations
 
 import ast
+import base64
 import importlib
+import itertools
 import json
 import os
 from contextlib import asynccontextmanager
@@ -22,6 +24,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from mcp.server.fastmcp.exceptions import ToolError
+from pydantic import ValidationError
 
 from atlas_brain.mcp import invoicing_readonly_server, invoicing_server
 
@@ -551,6 +554,161 @@ def test_derived_facts_single_owner():
     ]
     for snippet in allowed:
         assert _derived_fact_violations(snippet, "control") == [], snippet
+
+
+# --- guard class closure: argument and cursor admission ----------------------------
+# docs/GUARD_CLASS_CLOSURE.md requirement 3: inputs generated from the grammar,
+# checked against an oracle derived from the contract (V1, L2, L5), not from
+# the server.
+
+# Each argument's tokens: True lists what must reach the tool, False what both
+# entry paths must refuse.
+ARGUMENT_TOKENS = {
+    "status": {
+        True: ("draft", "sent", "partial", "overdue", "paid", "void", "open", None),
+        False: ("unpaid", "Open", " open", "open ", "", "paid,void", 3, True),
+    },
+    "contact_id": {
+        True: (str(UUID(int=7)), str(UUID(int=7)).upper(), None),
+        False: ("not-a-uuid", "", str(UUID(int=7))[:-1], 7, True),
+    },
+    "limit": {
+        True: (1, 2, 25, 99, 100, "25", 25.0),
+        False: (0, -1, 101, 10**6, None, 2.5, "ten", True, False),
+    },
+    "include_test": {
+        True: (True, False, "true", "false"),
+        False: ("maybe", None, 2),
+    },
+    "from_date": {
+        # date and datetime objects reach the tool only from a direct Python call.
+        True: ("2026-10-03", "2024-02-29", date(2026, 10, 3), None),
+        False: (
+            "11/01/2026", "2026-13-01", "2026-02-30", "2026-W40-6", "20261003",
+            "2026-10-03T00:00:00", "yesterday", "", 1700000000, True,
+            datetime(2026, 10, 3, 9, 30), datetime(2026, 10, 3),
+        ),
+    },
+}
+ARGUMENT_TOKENS["to_date"] = ARGUMENT_TOKENS["from_date"]
+
+# Containers: only the bare value can be an argument; every wrapped form is refused.
+ARGUMENT_CONTAINERS = {
+    "scalar": lambda value: value,
+    "list": lambda value: [value],
+    "object": lambda value: {"value": value},
+    "json_list_text": lambda value: json.dumps([value], default=str),
+}
+
+# Families: each read tool and the arguments it takes.
+TOOL_FAMILIES = {
+    "list_invoices": ("status", "contact_id", "limit", "include_test"),
+    "search_invoices": ("status", "contact_id", "limit", "include_test", "from_date", "to_date"),
+}
+
+
+def _mcp_boundary_admits(server, tool_name: str, arguments: dict) -> bool:
+    # Exactly what FastMCP runs before a tool: pre-parse JSON text, then the
+    # tool's argument model.
+    meta = server.mcp._tool_manager.get_tool(tool_name).fn_metadata
+    try:
+        meta.arg_model.model_validate(meta.pre_parse_json(arguments))
+    except ValidationError:
+        return False
+    return True
+
+
+def _direct_call_admits(tool_name: str, arguments: dict) -> bool:
+    _, error = invoicing_server._admit_arguments(getattr(invoicing_server, tool_name), arguments)
+    return error is None
+
+
+def test_argument_admission_closes_the_class():
+    cases = [
+        (tool, argument, admitted, token)
+        for tool, arguments in TOOL_FAMILIES.items()
+        for argument in arguments
+        for admitted, tokens in ARGUMENT_TOKENS[argument].items()
+        for token in tokens
+    ]
+    mismatches = []
+    for (tool, argument, admitted, token), (container, wrap), server in itertools.product(
+        cases, ARGUMENT_CONTAINERS.items(), (invoicing_server, invoicing_readonly_server)
+    ):
+        expected = admitted and container == "scalar"
+        arguments = {argument: wrap(token)}
+        for path, verdict in (
+            ("mcp", _mcp_boundary_admits(server, tool, arguments)),
+            ("direct", _direct_call_admits(tool, arguments)),
+        ):
+            if verdict != expected:
+                mismatches.append((server.mcp.name, tool, argument, repr(token), container, path, verdict))
+    assert len(cases) > 100
+    assert mismatches == []
+
+
+def _cursor_text(payload, *, padding: bool) -> str:
+    text = base64.urlsafe_b64encode(json.dumps(payload).encode("utf-8")).decode("ascii")
+    return text if padding else text.rstrip("=")
+
+
+def test_cursor_admission_closes_the_class():
+    """Oracle: a cursor is admitted only as base64url (padding optional) of
+    {v: 1, k: "invoices", f: this query's fingerprint, key: [a timezone-aware
+    ISO timestamp, a UUID]}, and then yields exactly that position."""
+    created = datetime(2026, 11, 1, 12, 30, tzinfo=timezone.utc)
+    invoice_id = UUID(int=42)
+    query_a = invoicing_server._query_fingerprint("invoices", {"status": None})
+    query_b = invoicing_server._query_fingerprint("invoices", {"status": "open"})
+    good = {"v": 1, "k": "invoices", "f": query_a, "key": [created.isoformat(), str(invoice_id)]}
+    field_tokens = {
+        "v": (2, 0, "1", 1.5, True, None),
+        "k": ("customers", "", None, ["invoices"]),
+        "f": ("", None, query_a.upper(), "0" * 16),
+        "key": (
+            [created.replace(tzinfo=None).isoformat(), str(invoice_id)],
+            [created.date().isoformat(), str(invoice_id)],
+            [created.isoformat()],
+            [created.isoformat(), str(invoice_id), "extra"],
+            [str(invoice_id), created.isoformat()],
+            ["not-a-date", str(invoice_id)],
+            [created.isoformat(), "not-a-uuid"],
+            [created.isoformat(), 42],
+            "position",
+            None,
+            {"created_at": created.isoformat()},
+        ),
+    }
+    payloads = [(True, good)] + [
+        (False, {**good, field: token}) for field, tokens in field_tokens.items() for token in tokens
+    ]
+    cursor_containers = {
+        "base64url": lambda payload: _cursor_text(payload, padding=False),
+        "base64url_padded": lambda payload: _cursor_text(payload, padding=True),
+        "space_prefixed": lambda payload: " " + _cursor_text(payload, padding=False),
+        "json_quoted": lambda payload: json.dumps(_cursor_text(payload, padding=False)),
+        "raw_json": lambda payload: json.dumps(payload),
+        "truncated": lambda payload: _cursor_text(payload, padding=False)[:-4],
+    }
+    mismatches = []
+    for (well_formed, payload), (container, render), fingerprint in itertools.product(
+        payloads, cursor_containers.items(), (query_a, query_b)
+    ):
+        expected = (
+            (created, invoice_id)
+            if well_formed and container.startswith("base64url") and fingerprint == query_a
+            else None
+        )
+        try:
+            observed = invoicing_server._cursor_position(render(payload), fingerprint)
+        except invoicing_server._InvalidCursor:
+            observed = None
+        if observed != expected:
+            mismatches.append((container, repr(payload)[:80], fingerprint == query_a, observed))
+    assert mismatches == []
+    # The server's own issued form is one of the admitted representations.
+    issued = invoicing_server._encode_cursor("invoices", query_a, good["key"])
+    assert invoicing_server._cursor_position(issued, query_a) == (created, invoice_id)
 
 
 def test_database_tests_are_marked_integration():
