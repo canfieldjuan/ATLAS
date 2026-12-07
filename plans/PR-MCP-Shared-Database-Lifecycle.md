@@ -27,7 +27,9 @@ The failure, seen on 2026-12-06 on the local read-only invoicing server:
   - Twelve MCP modules initialize the process-global pool
     (`get_db_pool()`, `atlas_brain/storage/database.py`) in that lifespan and
     close it when it exits. So any session ending closes the pool every other
-    session is using.
+    session is using. A thirteenth, the verifier's ChatGPT adapter
+    (`atlas_brain/mcp/content_ops_marketer_verify_chatgpt_adapter_server.py`),
+    reuses the verifier's lifespan and so inherits the same fault.
   - `DatabasePool.initialize` has no lock, so sessions that start together
     can race to create two pools.
   - Servers that prepare the database in the lifespan repeat that work for
@@ -95,9 +97,9 @@ Contract only, no runtime change. The implementation lands as two stacked
 slices, each citing this document as the accepted contract:
 - **Slice A: the pool owner.**
   - a new module, `atlas_brain/mcp/_shared_database`;
-  - the twelve modules' lifespans and HTTP entry points (including the
-    shared SSE runner `run_sse_with_auth` in `atlas_brain/mcp/auth.py`) move
-    to it;
+  - the thirteen modules' lifespans and their HTTP and stdio entry points
+    (including the shared SSE runner `run_sse_with_auth` in
+    `atlas_brain/mcp/auth.py`) move to it;
   - the structural, concurrency and lifecycle tests.
 - **Slice B: outage reporting in the invoicing tools.**
   - the outage classifier moves to one owner, a new module
@@ -107,11 +109,12 @@ slices, each citing this document as the accepted contract:
   - contact resolution gets a typed outcome;
   - the error-semantics tests.
 
-The twelve modules in the class today, derived as described in "Closure
+The thirteen modules in the class today, derived as described in "Closure
 declarations":
 - `atlas_brain/mcp/b2b/server.py`
 - `atlas_brain/mcp/calendar_server.py`
 - `atlas_brain/mcp/content_ops_deflection_readonly_server.py`
+- `atlas_brain/mcp/content_ops_marketer_verify_chatgpt_adapter_server.py`
 - `atlas_brain/mcp/content_ops_marketer_verify_server.py`
 - `atlas_brain/mcp/crm_server.py`
 - `atlas_brain/mcp/email_server.py`
@@ -123,8 +126,9 @@ declarations":
 - `atlas_brain/mcp/scraper_server.py`
 
 Eleven of them call `close_database` directly. The draft writer reaches it
-through the invoicing server's `_database_lifespan`. The structural test, not
-this list, is the authority.
+through the invoicing server's `_database_lifespan`, and the ChatGPT adapter
+through the verifier's `_lifespan`. The structural tests, not this list, are
+the authority.
 
 ### Behavior (the contract)
 
@@ -194,14 +198,22 @@ this list, is the authority.
   "Internal error" text and adds `error_code: "internal_error"` and
   `retryable: false`. These are additive fields only.
 
-**Execution model** (`AGENTS.md` 3k.4; the components are the ASGI lifespan
-of the uvicorn-served app, one `asyncio.Lock` and the asyncpg pool):
-- **Readiness.** Process startup awaits the owner's readiness: lock, then
-  initialize once, then prepare once.
+**Execution model** (`AGENTS.md` 3k.4; the components are the entry point's
+event loop, the uvicorn server it awaits, one `asyncio.Lock` and the asyncpg
+pool):
+- **Readiness.** Each HTTP entry point awaits the owner's readiness (lock,
+  then initialize once, then prepare once) before it starts uvicorn. So a
+  failed readiness raises out of the entry point and the process exits
+  non-zero. Readiness is not run inside the app's ASGI lifespan: uvicorn
+  0.40.0's `Server.serve()` returns normally after a lifespan startup
+  failure (`uvicorn/server.py:86-87`; only `uvicorn.run()` exits non-zero),
+  so the process would exit 0, and the deployed units' `Restart=on-failure`
+  would not restart it.
 - **Session hooks.** Each FastMCP session lifespan only awaits the same
   readiness. It never closes the pool.
-- **Shutdown.** The app's lifespan exit stops the session manager first, then
-  calls the owner's close.
+- **Shutdown.** uvicorn's `serve()` returns only after the app's lifespan
+  exit has stopped the session manager. The entry point then awaits the
+  owner's close, in a `finally`, in the same loop.
 - **stdio.** One async entry runs in one event loop: it awaits readiness,
   then the SDK's `run_stdio_async()`, and awaits the owner's close in a
   `finally`. The SDK's synchronous `run()` is not used for stdio, because
@@ -260,9 +272,9 @@ Slice A:
    `test_draft_writer_lifespan_now_migrates_and_verifies_readiness` keeps
    asserting `only=_DRAFT_WRITER_INVOICE_MIGRATIONS` and the draft-schema
    check, adapted to the owner but not weakened.
-5. **Fail fast.** A failing required preparation makes app startup raise, and
-   no request is served. Settled by
-   `test_required_preparation_failure_fails_startup`.
+5. **Fail fast.** A failing required preparation makes the HTTP entry raise
+   before uvicorn starts, so the process exits non-zero and no request is
+   served. Settled by `test_required_preparation_failure_fails_startup`.
 6. **CRM tolerance.** A failed migration 350 still lets the CRM server start.
    Settled by the existing CRM lifespan tests, which keep passing.
 7. **stdio.** The pool is initialized at start and closed at exit through the
@@ -276,6 +288,10 @@ Slice A:
    the owner calls `close_database`, `init_database` or `DatabasePool.close`.
    Settled by `test_only_shared_owner_manages_mcp_pool`, an AST scan that
    derives the module set at test time.
+   Every `__main__` entry point of a module whose server uses the shared
+   pool runs through the owner's HTTP or stdio runner and calls neither
+   `uvicorn` nor the server's own `run()`. Settled by
+   `test_shared_database_entry_points_use_owner`, the same kind of scan.
 9. **Shutdown.** The pool closes once, after the session manager stops.
    Settled by `test_shutdown_closes_pool_after_sessions`.
 
@@ -344,6 +360,16 @@ Slice B:
   3. A new module that opens or closes the pool outside the owner fails the
      test. This is the safe side: the pool can never be closed by a session
      again.
+- The entry-point class (servers that use the shared pool):
+  1. CLOSED. Membership is every module under `atlas_brain/mcp` that builds
+     its FastMCP lifespan from the owner, directly or by reusing another
+     module's `_lifespan` (as the ChatGPT adapter does).
+  2. DERIVED by the same AST scan.
+  3. A member whose `__main__` block calls `uvicorn` or the server's `run()`
+     instead of the owner's runners fails
+     `test_shared_database_entry_points_use_owner`. Servers with no database
+     (the Twilio server's no-op lifespan) are outside the class and keep
+     their own entry points.
 - The unavailable-error classes:
   1. CLOSED, as enumerated by the shared owner: today's
      `_DATABASE_UNAVAILABLE_ERRORS` (which includes `DatabaseUnavailableError`
@@ -384,11 +410,12 @@ The owner module holds four things:
 - a once-per-process `ensure_ready(prepare)`;
 - `close()`.
 
-`wrap_app_with_shared_database(app, prepare)` composes an ASGI lifespan: it
-runs `ensure_ready` before the app's own lifespan (the session manager), and
-calls `close` after it exits. The SSE runner and every streamable HTTP entry
-point wrap their app with it. Each module's FastMCP lifespan becomes
-`await ensure_ready(prepare)`, then `yield`, with no close. The stdio entry
+`serve_http_with_shared_database(config, prepare)` is the one HTTP runner:
+it awaits `ensure_ready`, then awaits uvicorn's `Server(config).serve()`,
+and in `finally` awaits `close()`. The SSE runner and every streamable HTTP
+entry point call it with the uvicorn config they build today. Each module's
+FastMCP lifespan becomes `await ensure_ready(prepare)`, then `yield`, with no
+close. The stdio entry
 points call one owner function, `run_stdio_with_shared_database(mcp,
 prepare)`, which is `anyio.run` over an async body: await `ensure_ready`,
 await `mcp.run_stdio_async()`, and in `finally` await `close()`. So the close
@@ -442,5 +469,5 @@ handlers.
 
 | File | LOC |
 |---|---:|
-| `plans/PR-MCP-Shared-Database-Lifecycle.md` | 446 |
-| **Total** | **446** |
+| `plans/PR-MCP-Shared-Database-Lifecycle.md` | 473 |
+| **Total** | **473** |
