@@ -190,7 +190,11 @@ def test_unavailable_classifier_single_owner():
     )
     assert definers == []
 
-    for relative in ("atlas_brain/eom_api/receivables.py", "atlas_brain/api/invoicing/receivables.py"):
+    for relative in (
+        "atlas_brain/eom_api/receivables.py",
+        "atlas_brain/api/invoicing/receivables.py",
+        "atlas_brain/mcp/invoicing_server.py",
+    ):
         assert _imports_shared_classifier((ROOT / relative).read_text(encoding="utf-8")), relative
 
 

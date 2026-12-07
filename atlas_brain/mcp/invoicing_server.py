@@ -31,6 +31,7 @@ import math
 import os
 import sys
 import uuid as _uuid
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Annotated, Any, Literal, Optional, Union
@@ -45,6 +46,7 @@ from pydantic import (
     ValidationError,
 )
 
+from ..storage.availability import is_database_unavailable_error
 from ._shared_database import shared_database_lifespan
 
 logger = logging.getLogger("atlas.mcp.invoicing")
@@ -248,27 +250,76 @@ def _streamable_http_app():
     )
 
 
+# Contract E1 (plans/PR-MCP-Shared-Database-Lifecycle.md): an unavailable
+# database is its own retryable outcome, never "not found" or a bare
+# "Internal error".
+_DATABASE_UNAVAILABLE_RESPONSE = {
+    "success": False,
+    "error_code": "database_unavailable",
+    "retryable": True,
+    "error": "The invoicing database is unavailable; retry shortly.",
+}
+
+
+def _database_unavailable_json() -> str:
+    return json.dumps(_DATABASE_UNAVAILABLE_RESPONSE)
+
+
+def _tool_failure_json(exc: BaseException, operation: str, **failure_fields: Any) -> str:
+    """Answer a tool's unexpected failure (contract E1 and E3).
+
+    An unavailable database (``is_database_unavailable_error``) returns the
+    retryable E1 payload. Anything else keeps the tool's existing failure
+    payload and its "Internal error" text, plus ``error_code: internal_error``
+    and ``retryable: false``. Call it from inside the ``except`` block, so the
+    logged traceback is the failure's.
+    """
+    if is_database_unavailable_error(exc):
+        logger.warning("%s: invoicing database unavailable (%s)", operation, type(exc).__name__)
+        return _database_unavailable_json()
+    logger.exception("%s error", operation)
+    return json.dumps(
+        {**failure_fields, "error": "Internal error", "error_code": "internal_error", "retryable": False}
+    )
+
+
+@dataclass(frozen=True)
+class _ContactResolution:
+    """Contract E2: a lookup that found the contact, found none, or could not run."""
+
+    status: Literal["resolved", "not_found", "unavailable"]
+    contact_id: Optional[str] = None
+
+
 async def _resolve_contact_id(
     contact_id: Optional[str] = None,
     phone: Optional[str] = None,
     email: Optional[str] = None,
-) -> Optional[str]:
-    """Resolve a contact_id from phone or email if not provided directly."""
+) -> _ContactResolution:
+    """Resolve a contact_id from phone or email if not provided directly.
+
+    ``not_found`` means the CRM lookup completed and matched nothing. An
+    unavailable database is ``unavailable``. Any other failure propagates to
+    the tool, which reports it as an internal error, never as "not found".
+    """
     if contact_id and _is_uuid(contact_id):
-        return contact_id
+        return _ContactResolution("resolved", contact_id)
     crm = _crm()
     try:
         if phone:
             results = await crm.search_contacts(phone=phone, limit=1)
             if results:
-                return str(results[0].get("id"))
+                return _ContactResolution("resolved", str(results[0].get("id")))
         if email:
             results = await crm.search_contacts(email=email, limit=1)
             if results:
-                return str(results[0].get("id"))
-    except Exception as e:
-        logger.warning("Contact resolution failed: %s", e)
-    return None
+                return _ContactResolution("resolved", str(results[0].get("id")))
+    except Exception as exc:
+        if not is_database_unavailable_error(exc):
+            raise
+        logger.warning("Contact resolution failed: invoicing database unavailable (%s)", type(exc).__name__)
+        return _ContactResolution("unavailable")
+    return _ContactResolution("not_found")
 
 
 async def _log_crm(contact_id: Optional[str], interaction_type: str, summary: str):
@@ -325,8 +376,15 @@ async def create_invoice(
     if items_error:
         return json.dumps({"success": False, "error": items_error})
 
-    # Resolve contact
-    resolved_contact = await _resolve_contact_id(contact_id, customer_phone, customer_email)
+    # Resolve contact. "Not found" keeps today's behavior (no contact on the
+    # invoice); an outage must not create an invoice without its contact.
+    try:
+        resolution = await _resolve_contact_id(contact_id, customer_phone, customer_email)
+    except Exception as exc:
+        return _tool_failure_json(exc, "create_invoice", success=False)
+    if resolution.status == "unavailable":
+        return _database_unavailable_json()
+    resolved_contact = resolution.contact_id if resolution.status == "resolved" else None
     cid = _uuid.UUID(resolved_contact) if resolved_contact else None
 
     due_days = max(0, min(due_days, 365))
@@ -360,8 +418,7 @@ async def create_invoice(
 
         return json.dumps({"success": True, "invoice": invoice}, default=str)
     except Exception as exc:
-        logger.exception("create_invoice error")
-        return json.dumps({"success": False, "error": "Internal error"})
+        return _tool_failure_json(exc, "create_invoice", success=False)
 
 
 # ---------------------------------------------------------------------------
@@ -387,8 +444,7 @@ async def get_invoice(invoice_id: str) -> str:
         inv["payments"] = payments
         return json.dumps({"found": True, "invoice": inv}, default=str)
     except Exception as exc:
-        logger.exception("get_invoice error")
-        return json.dumps({"error": "Internal error", "found": False, "invoice": None})
+        return _tool_failure_json(exc, "get_invoice", found=False, invoice=None)
 
 
 # ---------------------------------------------------------------------------
@@ -422,8 +478,7 @@ async def list_invoices(
 
         return json.dumps({"invoices": invoices, "count": len(invoices)}, default=str)
     except Exception as exc:
-        logger.exception("list_invoices error")
-        return json.dumps({"error": "Internal error", "invoices": [], "count": 0})
+        return _tool_failure_json(exc, "list_invoices", invoices=[], count=0)
 
 
 # ---------------------------------------------------------------------------
@@ -488,8 +543,7 @@ async def update_invoice(
             return json.dumps({"success": False, "error": "Invoice not found or not in draft status"})
         return json.dumps({"success": True, "invoice": updated}, default=str)
     except Exception as exc:
-        logger.exception("update_invoice error")
-        return json.dumps({"success": False, "error": "Internal error"})
+        return _tool_failure_json(exc, "update_invoice", success=False)
 
 
 # ---------------------------------------------------------------------------
@@ -561,8 +615,7 @@ async def send_invoice(
             "invoice_number": inv["invoice_number"],
         }, default=str)
     except Exception as exc:
-        logger.exception("send_invoice error")
-        return json.dumps({"success": False, "error": "Internal error"})
+        return _tool_failure_json(exc, "send_invoice", success=False)
 
 
 # ---------------------------------------------------------------------------
@@ -745,8 +798,7 @@ async def _record_payment_with_dependencies(
             "amount_due": updated_inv["amount_due"] if updated_inv else None,
         }, default=str)
     except Exception as exc:
-        logger.exception("record_payment error")
-        return json.dumps({"success": False, "error": "Internal error"})
+        return _tool_failure_json(exc, "record_payment", success=False)
 
 
 @mcp.tool()
@@ -817,8 +869,7 @@ async def mark_void(invoice_id: str, reason: str = "") -> str:
 
         return json.dumps({"success": True, "invoice_number": inv["invoice_number"], "status": "void"})
     except Exception as exc:
-        logger.exception("mark_void error")
-        return json.dumps({"success": False, "error": "Internal error"})
+        return _tool_failure_json(exc, "mark_void", success=False)
 
 
 # ---------------------------------------------------------------------------
@@ -882,9 +933,8 @@ async def _restore_voided_invoice_with_dependencies(
         else:
             inv = await repo.get_by_number(invoice_id)
             iid = inv["id"] if inv else None
-    except Exception:
-        logger.exception("restore_voided_invoice lookup error")
-        return json.dumps({"success": False, "error": "Internal error"})
+    except Exception as exc:
+        return _tool_failure_json(exc, "restore_voided_invoice lookup", success=False)
     if not inv:
         return _restore_refused("not_found", "Invoice not found")
 
@@ -911,9 +961,8 @@ async def _restore_voided_invoice_with_dependencies(
         )
     except InvoiceRestoreError as exc:
         return _restore_refused(exc.code, str(exc))
-    except Exception:
-        logger.exception("restore_voided_invoice error")
-        return json.dumps({"success": False, "error": "Internal error"})
+    except Exception as exc:
+        return _tool_failure_json(exc, "restore_voided_invoice", success=False)
 
     invoice = outcome.invoice
     if not outcome.replayed:
@@ -992,16 +1041,18 @@ async def customer_balance(
 
     Provide contact_id (UUID), phone, or email to identify the customer.
     """
-    resolved = await _resolve_contact_id(contact_id, phone, email)
-    if not resolved:
-        return json.dumps({"found": False, "error": "Customer not found"})
-
     try:
-        balance = await _repo().get_customer_balance(_uuid.UUID(resolved))
+        resolution = await _resolve_contact_id(contact_id, phone, email)
+        if resolution.status == "unavailable":
+            return _database_unavailable_json()
+        if resolution.status == "not_found":
+            return json.dumps(
+                {"found": False, "error": "Customer not found", "error_code": "customer_not_found"}
+            )
+        balance = await _repo().get_customer_balance(_uuid.UUID(resolution.contact_id))
         return json.dumps({"found": True, "balance": balance}, default=str)
     except Exception as exc:
-        logger.exception("customer_balance error")
-        return json.dumps({"error": "Internal error", "found": False, "balance": None})
+        return _tool_failure_json(exc, "customer_balance", found=False, balance=None)
 
 
 # ---------------------------------------------------------------------------
@@ -1020,16 +1071,18 @@ async def payment_history(
     Returns: total invoices, on-time count, late count, avg days to pay,
     outstanding balance.
     """
-    resolved = await _resolve_contact_id(contact_id, phone, email)
-    if not resolved:
-        return json.dumps({"found": False, "error": "Customer not found"})
-
     try:
-        behavior = await _repo().get_payment_behavior(_uuid.UUID(resolved))
+        resolution = await _resolve_contact_id(contact_id, phone, email)
+        if resolution.status == "unavailable":
+            return _database_unavailable_json()
+        if resolution.status == "not_found":
+            return json.dumps(
+                {"found": False, "error": "Customer not found", "error_code": "customer_not_found"}
+            )
+        behavior = await _repo().get_payment_behavior(_uuid.UUID(resolution.contact_id))
         return json.dumps({"found": True, "behavior": behavior}, default=str)
     except Exception as exc:
-        logger.exception("payment_history error")
-        return json.dumps({"error": "Internal error", "found": False, "behavior": None})
+        return _tool_failure_json(exc, "payment_history", found=False, behavior=None)
 
 
 # ---------------------------------------------------------------------------
@@ -1067,9 +1120,15 @@ async def create_service(
     if not calendar_keyword or not calendar_keyword.strip():
         return json.dumps({"success": False, "error": "calendar_keyword is required"})
 
-    resolved = await _resolve_contact_id(contact_id, phone, email)
-    if not resolved:
+    try:
+        resolution = await _resolve_contact_id(contact_id, phone, email)
+    except Exception as exc:
+        return _tool_failure_json(exc, "create_service", success=False)
+    if resolution.status == "unavailable":
+        return _database_unavailable_json()
+    if resolution.status == "not_found":
         return json.dumps({"success": False, "error": "Customer not found. Provide contact_id, phone, or email."})
+    resolved = resolution.contact_id
 
     from ..storage.repositories.customer_service import get_customer_service_repo
     repo = get_customer_service_repo()
@@ -1096,8 +1155,7 @@ async def create_service(
 
         return json.dumps({"success": True, "service": service}, default=str)
     except Exception as exc:
-        logger.exception("create_service error")
-        return json.dumps({"success": False, "error": "Internal error"})
+        return _tool_failure_json(exc, "create_service", success=False)
 
 
 # ---------------------------------------------------------------------------
@@ -1130,8 +1188,7 @@ async def list_services(
 
         return json.dumps({"services": services, "count": len(services)}, default=str)
     except Exception as exc:
-        logger.exception("list_services error")
-        return json.dumps({"error": "Internal error", "services": [], "count": 0})
+        return _tool_failure_json(exc, "list_services", services=[], count=0)
 
 
 # ---------------------------------------------------------------------------
@@ -1155,8 +1212,7 @@ async def get_service(service_id: str) -> str:
             return json.dumps({"found": False, "service": None})
         return json.dumps({"found": True, "service": svc}, default=str)
     except Exception as exc:
-        logger.exception("get_service error")
-        return json.dumps({"error": "Internal error", "found": False})
+        return _tool_failure_json(exc, "get_service", found=False)
 
 
 # ---------------------------------------------------------------------------
@@ -1214,8 +1270,7 @@ async def update_service(
 
         return json.dumps({"success": True, "service": updated}, default=str)
     except Exception as exc:
-        logger.exception("update_service error")
-        return json.dumps({"success": False, "error": "Internal error"})
+        return _tool_failure_json(exc, "update_service", success=False)
 
 
 # ---------------------------------------------------------------------------
@@ -1257,8 +1312,7 @@ async def set_service_status(
 
         return json.dumps({"success": True, "service_id": service_id, "status": status})
     except Exception as exc:
-        logger.exception("set_service_status error")
-        return json.dumps({"success": False, "error": "Internal error"})
+        return _tool_failure_json(exc, "set_service_status", success=False)
 
 
 # ---------------------------------------------------------------------------
@@ -1295,8 +1349,7 @@ async def search_invoices(
         )
         return json.dumps({"invoices": results, "count": len(results)}, default=str)
     except Exception as exc:
-        logger.exception("search_invoices error")
-        return json.dumps({"error": "Internal error", "invoices": [], "count": 0})
+        return _tool_failure_json(exc, "search_invoices", invoices=[], count=0)
 
 
 # ---------------------------------------------------------------------------
@@ -1402,8 +1455,7 @@ async def list_pending_drafts(
 
         return json.dumps({"drafts": annotated, "summary": summary}, default=str)
     except Exception as exc:
-        logger.exception("list_pending_drafts error")
-        return json.dumps({"error": "Internal error", "drafts": [], "summary": {}})
+        return _tool_failure_json(exc, "list_pending_drafts", drafts=[], summary={})
 
 
 # ---------------------------------------------------------------------------
@@ -1702,8 +1754,7 @@ async def export_invoice_pdf(
 
         return json.dumps(result, default=str)
     except Exception as exc:
-        logger.exception("export_invoice_pdf error")
-        return json.dumps({"success": False, "error": "Internal error"})
+        return _tool_failure_json(exc, "export_invoice_pdf", success=False)
 
 
 # ---------------------------------------------------------------------------

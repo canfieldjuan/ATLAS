@@ -370,9 +370,8 @@ async def create_draft_invoice(
             metadata=_draft_metadata(key),
         )
         return json.dumps({"success": True, "created": True, "invoice": invoice}, default=str)
-    except Exception:
-        logger.exception("create_draft_invoice error")
-        return _json_error("Internal error")
+    except Exception as exc:
+        return _full._tool_failure_json(exc, "create_draft_invoice", success=False)
 
 
 @mcp.tool()
@@ -408,9 +407,8 @@ async def update_draft_invoice(
             invoice_for=invoice_for,
             contact_name=contact_name,
         )
-    except Exception:
-        logger.exception("update_draft_invoice error")
-        return _json_error("Internal error")
+    except Exception as exc:
+        return _full._tool_failure_json(exc, "update_draft_invoice", success=False)
 
 
 @mcp.tool()
