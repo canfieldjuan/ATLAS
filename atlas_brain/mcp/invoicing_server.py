@@ -611,7 +611,7 @@ def _decode_cursor(cursor: str, kind: str, fingerprint: str) -> list[Any]:
     if (
         not isinstance(payload, dict)
         or type(payload.get("v")) is not int
-        or payload["v"] != _CURSOR_VERSION
+        or payload.get("v") != _CURSOR_VERSION
         or payload.get("k") != kind
         or not isinstance(payload.get("key"), list)
     ):
@@ -633,13 +633,13 @@ def _cursor_position(cursor: str, fingerprint: str) -> tuple[datetime, UUID]:
     """
     key = _decode_cursor(cursor, _INVOICE_CURSOR_KIND, fingerprint)
     try:
-        created_at, invoice_id = key
-        position = (datetime.fromisoformat(created_at), UUID(invoice_id))
+        created_text, id_text = key
+        created_at, invoice_id = datetime.fromisoformat(created_text), UUID(id_text)
     except (ValueError, TypeError, AttributeError) as exc:
         raise _InvalidCursor("cursor is not one this server issued") from exc
-    if position[0].tzinfo is None:
+    if created_at.tzinfo is None:
         raise _InvalidCursor("cursor is not one this server issued")
-    return position
+    return created_at, invoice_id
 
 
 async def _unknown_contact_json(contact_id: Optional[UUID]) -> Optional[str]:
