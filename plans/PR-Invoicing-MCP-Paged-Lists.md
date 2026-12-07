@@ -245,12 +245,12 @@ may be needed; that is an operator step.
 
 | File | LOC |
 |---|---:|
-| `atlas_brain/mcp/invoicing_readonly_server.py` | 45 |
-| `atlas_brain/mcp/invoicing_server.py` | 360 |
-| `atlas_brain/storage/repositories/invoice.py` | 165 |
-| `plans/PR-Invoicing-MCP-Paged-Lists.md` | 230 |
+| `atlas_brain/mcp/invoicing_readonly_server.py` | 46 |
+| `atlas_brain/mcp/invoicing_server.py` | 319 |
+| `atlas_brain/storage/repositories/invoice.py` | 164 |
+| `plans/PR-Invoicing-MCP-Paged-Lists.md` | 256 |
 | `tests/test_invoicing_mcp_outage_reporting.py` | 1 |
-| `tests/test_invoicing_mcp_read_model.py` | 200 |
-| `tests/test_invoicing_readonly_mcp.py` | 30 |
+| `tests/test_invoicing_mcp_read_model.py` | 251 |
+| `tests/test_invoicing_readonly_mcp.py` | 31 |
 | `tests/test_mcp_shared_database.py` | 6 |
-| **Total** | **1037** |
+| **Total** | **1074** |
