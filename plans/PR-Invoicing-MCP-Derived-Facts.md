@@ -157,12 +157,18 @@ operator-approved cutover and restart.
 
 ## Verification
 
-- `ATLAS_RECEIVABLES_TEST_DATABASE_URL=<throwaway 127.0.0.1:55439> pytest
-  tests/test_invoicing_mcp_read_model.py tests/test_invoicing_mcp_outage_reporting.py
-  tests/test_invoicing_readonly_mcp.py tests/test_invoicing_draft_writer_mcp.py
-  tests/test_mcp_shared_database.py tests/test_invoicing_restore_voided_invoice.py
-  tests/test_invoicing_approve_and_send_selection.py tests/test_invoicing_mcp_line_items.py
-  tests/test_monthly_invoice_generation.py tests/test_invoice_repository.py`
+- pytest with `ATLAS_RECEIVABLES_TEST_DATABASE_URL` on a throwaway cluster
+  (127.0.0.1:55439), over:
+  - `tests/test_invoicing_mcp_read_model.py`;
+  - `tests/test_invoicing_mcp_outage_reporting.py`;
+  - `tests/test_invoicing_readonly_mcp.py`;
+  - `tests/test_invoicing_draft_writer_mcp.py`;
+  - `tests/test_mcp_shared_database.py`;
+  - `tests/test_invoicing_restore_voided_invoice.py`;
+  - `tests/test_invoicing_approve_and_send_selection.py`;
+  - `tests/test_invoicing_mcp_line_items.py`;
+  - `tests/test_monthly_invoice_generation.py`;
+  - `tests/test_invoice_repository.py`.
 - The 11 mutation runs listed in the Review Contract.
 - `python scripts/maturity_sweep.py atlas_brain/mcp ...` (ratchet).
 - `python scripts/check_guard_class_closure.py --base origin/main --strict`.
