@@ -1398,6 +1398,52 @@ class InvoiceRepository:
             next_after=(rows[-1]["created_at"], rows[-1]["id"]) if has_more else None,
         )
 
+    async def list_draft_invoices(
+        self,
+        *,
+        contact_id: Optional[UUID] = None,
+        business_context_id: Optional[str] = None,
+        as_of: Optional[date] = None,
+    ) -> list[dict]:
+        """Every draft matching the filters, newest first, test drafts included.
+
+        The draft review tool must show everything ``approve_and_send`` could
+        mail, so nothing here hides test rows; each row carries ``is_test``.
+        One statement, so the rows are one snapshot.
+        """
+        as_of = as_of or date.today()
+        pool = self._get_pool()
+        if not pool.is_initialized:
+            raise DatabaseUnavailableError("list draft invoices")
+
+        params: list = [as_of]
+        conditions = self._query_conditions(
+            InvoiceQuery(
+                status="draft",
+                contact_id=contact_id,
+                business_context_id=business_context_id,
+                include_test=True,
+            ),
+            params,
+        )
+        try:
+            rows = await pool.fetch(
+                f"""
+                SELECT i.id, i.invoice_number, i.customer_name, i.customer_email,
+                       i.contact_id, i.total_amount, i.issue_date, i.due_date,
+                       i.metadata, facts_state.is_test
+                FROM invoices i {_derived_facts_sql()}
+                WHERE {' AND '.join(conditions)}
+                ORDER BY i.created_at DESC, i.id DESC
+                """,
+                *params,
+            )
+            return [self._row_to_dict(row) for row in rows]
+        except DatabaseUnavailableError:
+            raise
+        except Exception as e:
+            raise DatabaseOperationError("list draft invoices", e)
+
     async def get_invoice_record(
         self,
         *,

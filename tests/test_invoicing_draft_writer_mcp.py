@@ -93,6 +93,12 @@ def test_invoicing_draft_writer_exposes_exact_safe_tool_surface():
     assert _tool_names().isdisjoint(DENIED_TOOLS)
 
 
+def test_invoicing_draft_writer_publishes_full_server_read_tools():
+    """Contract D1: one registration, one schema, one description."""
+    for name in ("get_invoice", "list_pending_drafts"):
+        assert draft_writer.mcp._tool_manager.get_tool(name).fn is getattr(draft_writer._full, name)
+
+
 @pytest.mark.asyncio
 async def test_create_draft_invoice_creates_draft_without_full_mcp_side_effects(monkeypatch):
     repo = _FakeRepo()

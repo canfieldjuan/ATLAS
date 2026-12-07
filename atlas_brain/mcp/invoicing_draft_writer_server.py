@@ -411,26 +411,11 @@ async def update_draft_invoice(
         return _full._tool_failure_json(exc, "update_draft_invoice", success=False)
 
 
-@mcp.tool()
-async def get_invoice(invoice_id: str) -> str:
-    """Fetch an invoice by UUID or invoice number."""
-    return await _full.get_invoice(invoice_id)
-
-
-@mcp.tool()
-async def list_pending_drafts(
-    contact_id: Optional[str] = None,
-    business_context_id: Optional[str] = None,
-    only_blocked: bool = False,
-    limit: int = 100,
-) -> str:
-    """List draft invoices annotated with send blockers and warnings."""
-    return await _full.list_pending_drafts(
-        contact_id=contact_id,
-        business_context_id=business_context_id,
-        only_blocked=only_blocked,
-        limit=limit,
-    )
+# Contract D1 (plans/PR-Invoicing-MCP-Small-Model-Contract.md): the shared
+# read tools are the write server's own functions, with one schema and one
+# description on every server that publishes them.
+mcp.add_tool(_full.get_invoice)
+mcp.add_tool(_full.list_pending_drafts)
 
 
 def _streamable_http_app():

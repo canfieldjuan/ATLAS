@@ -1,8 +1,7 @@
 """Invoicing MCP read model: derived facts, compact rows, honest paging.
 
 Accepted contract: plans/PR-Invoicing-MCP-Small-Model-Contract.md (slice 1:
-criteria 1 to 5, the list half of criterion 6, the derived-fact closure, and
-the snapshot mutation). The database tests run the real ``InvoiceRepository`` and the published tools on a
+criteria 1 to 6, the derived-fact closure, and the snapshot mutation). The database tests run the real ``InvoiceRepository`` and the published tools on a
 throwaway schema inside ATLAS_RECEIVABLES_TEST_DATABASE_URL, never the live
 database. Module singletons are swapped by plain assignment, resolved through
 ``sys.modules`` at use time, and restored.
@@ -388,6 +387,9 @@ async def test_list_rows_are_compact(ledger):
         ("list_invoices", {"limit": 101}),
         ("search_invoices", {"from_date": "11/01/2026"}),
         ("search_invoices", {"status": "unpaid"}),
+        ("list_pending_drafts", {"contact_id": "not-a-uuid"}),
+        ("list_pending_drafts", {"limit": 0}),
+        ("list_pending_drafts", {"limit": 201}),
     ],
 )
 async def test_read_tool_schemas_reject_unanswerable_input(server, tool, arguments):
@@ -409,7 +411,7 @@ async def test_read_tools_answer_bad_cursor_and_unknown_customer(ledger):
     assert "different query" in other_query["error"]
 
     stranger = str(uuid4())
-    for tool in ("list_invoices", "search_invoices"):
+    for tool in ("list_invoices", "search_invoices", "list_pending_drafts"):
         refused = await _call(invoicing_server, tool, {"contact_id": stranger})
         assert refused == {
             "success": False,
@@ -424,6 +426,9 @@ async def test_read_tools_answer_bad_cursor_and_unknown_customer(ledger):
         assert direct["error_code"] == "invalid_argument" and direct["retryable"] is False
     direct = json.loads(await invoicing_server.search_invoices(from_date="11/01/2026"))
     assert direct["error_code"] == "invalid_argument"
+    for arguments in ({"contact_id": "not-a-uuid"}, {"limit": 0}, {"limit": 201}):
+        direct = json.loads(await invoicing_server.list_pending_drafts(**arguments))
+        assert direct["error_code"] == "invalid_argument" and direct["retryable"] is False
 
 
 # --- criterion 6 (lists): test rows hidden unless asked for ----------------------
@@ -441,6 +446,49 @@ async def test_test_rows_hidden_from_lists(ledger):
         shown = await _call(invoicing_server, tool, {"include_test": True})
         flags = {r["invoice_id"]: r["is_test"] for r in shown["invoices"]}
         assert flags == {str(fixture["id"]): True, str(real["id"]): False}
+
+
+# --- criterion 6 (drafts): test drafts are listed, flagged ----------------------
+
+
+async def test_test_rows_hidden_from_lists_but_not_from_drafts(ledger):
+    real_draft = await ledger.invoice(status="draft")
+    test_draft = await ledger.invoice(status="draft", source="test")
+    await ledger.invoice(status="sent", source="test")
+
+    listed = await _call(invoicing_server, "list_invoices", {"status": "draft"})
+    assert [r["invoice_id"] for r in listed["invoices"]] == [str(real_draft["id"])]
+
+    for server in (invoicing_server, invoicing_readonly_server):
+        drafts = await _call(server, "list_pending_drafts", {})
+        flags = {d["invoice_id"]: d["is_test"] for d in drafts["drafts"]}
+        assert flags == {str(real_draft["id"]): False, str(test_draft["id"]): True}
+        assert drafts["returned"] == drafts["total_matching"] == 2 and drafts["has_more"] is False
+
+
+async def test_pending_drafts_report_more_than_the_page(ledger):
+    contact_id = await ledger.contact()
+    context_drafts, contact_drafts = set(), set()
+    for n in range(5):
+        seeded = await ledger.invoice(
+            status="draft", context="ctx-d" if n % 2 else "ctx-e",
+            contact_id=contact_id if n < 2 else None,
+        )
+        if n % 2:
+            context_drafts.add(str(seeded["id"]))
+        if n < 2:
+            contact_drafts.add(str(seeded["id"]))
+    page = await _call(invoicing_server, "list_pending_drafts", {"limit": 2})
+    assert (page["returned"], page["total_matching"], page["has_more"]) == (2, 5, True)
+    assert page["summary"]["total_drafts"] == 5
+    scoped = await _call(invoicing_server, "list_pending_drafts", {"business_context_id": "ctx-d"})
+    assert {d["invoice_id"] for d in scoped["drafts"]} == context_drafts
+    assert scoped["total_matching"] == len(context_drafts)
+    mine = await _call(invoicing_server, "list_pending_drafts", {"contact_id": str(contact_id)})
+    assert {d["invoice_id"] for d in mine["drafts"]} == contact_drafts
+    blocked = await _call(invoicing_server, "list_pending_drafts", {"only_blocked": True, "limit": 1})
+    # Seeded drafts have no customer email, so every one is blocked (no_email).
+    assert (blocked["returned"], blocked["total_matching"], blocked["has_more"]) == (1, 5, True)
 
 
 # --- criterion 4 (get_invoice): the full record plus the derived facts ----------

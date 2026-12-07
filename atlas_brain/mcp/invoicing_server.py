@@ -524,6 +524,7 @@ def _iso_date(value: Any) -> Any:
 
 
 InvoiceListLimit = Annotated[int, Field(ge=1, le=100), BeforeValidator(_refuse_boolean)]
+DraftListLimit = Annotated[int, Field(ge=1, le=200), BeforeValidator(_refuse_boolean)]
 IsoDate = Annotated[date, BeforeValidator(_iso_date)]
 
 # Contract L1: the keys of one list row, in order.
@@ -1763,45 +1764,50 @@ def _annotate_draft(inv: dict) -> dict:
         "blockers": blockers,
         "warnings": warnings,
         "send_safe": len(blockers) == 0,
+        "is_test": inv["is_test"],
     }
 
 
 @mcp.tool()
 async def list_pending_drafts(
-    contact_id: Optional[str] = None,
+    contact_id: Optional[UUID] = None,
     business_context_id: Optional[str] = None,
     only_blocked: bool = False,
-    limit: int = 100,
+    limit: DraftListLimit = 100,
 ) -> str:
     """
-    List all draft invoices annotated with review flags.
+    List draft invoices, newest first, with the review flags approve_and_send
+    applies. Drafts are not owed yet.
 
-    Each draft is returned with two lists:
+    Each draft carries two lists:
       blockers -- approve_and_send will refuse to mail (needs_hours, no_email)
       warnings -- mailable but worth a glance (subtotal_zero, no_contact_id)
+    Test drafts are listed too, flagged is_test, because approve_and_send
+    would mail them.
 
-    contact_id: filter by CRM contact UUID
-    business_context_id: filter by business context (Python-side)
-    only_blocked: if True, return only drafts with at least one blocker
-    limit: max drafts to fetch (capped at 200)
-
-    Returns JSON with `drafts` (annotated list) and `summary` counts.
+    contact_id: the customer's CRM UUID. only_blocked: only drafts with at
+    least one blocker. summary and total_matching cover every matching draft;
+    has_more is true when more drafts match than limit returned.
     """
+    arguments, error = _admit_arguments(list_pending_drafts, {
+        "contact_id": contact_id,
+        "business_context_id": business_context_id,
+        "only_blocked": only_blocked,
+        "limit": limit,
+    })
+    if error is not None:
+        return error
     try:
-        repo = _repo()
-        cid = _uuid.UUID(contact_id) if contact_id and _is_uuid(contact_id) else None
-        invoices = await repo.search(
-            contact_id=cid,
-            status="draft",
-            limit=min(limit, 200),
+        not_found = await _unknown_contact_json(arguments.contact_id)
+        if not_found is not None:
+            return not_found
+        invoices = await _repo().list_draft_invoices(
+            contact_id=arguments.contact_id,
+            business_context_id=arguments.business_context_id,
         )
-
-        if business_context_id:
-            invoices = [i for i in invoices if i.get("business_context_id") == business_context_id]
-
         annotated = [_annotate_draft(i) for i in invoices]
 
-        if only_blocked:
+        if arguments.only_blocked:
             annotated = [d for d in annotated if d["blockers"]]
 
         summary = {
@@ -1817,7 +1823,17 @@ async def list_pending_drafts(
             for code in d["warnings"]:
                 summary["by_warning"][code] = summary["by_warning"].get(code, 0) + 1
 
-        return json.dumps({"drafts": annotated, "summary": summary}, default=str)
+        page = annotated[: arguments.limit]
+        return json.dumps(
+            {
+                "drafts": page,
+                "summary": summary,
+                "returned": len(page),
+                "total_matching": len(annotated),
+                "has_more": len(annotated) > len(page),
+            },
+            default=str,
+        )
     except Exception as exc:
         return _tool_failure_json(exc, "list_pending_drafts", drafts=[], summary={})
 
