@@ -63,6 +63,13 @@ Contract only, no runtime change. Slice B2 (#2573) implements it.
     recorded the payment, an outage while re-reading the invoice does not
     fail the call. It returns its existing success payload with
     `invoice_status: "unknown"`, a value that payload already uses.
+  - **Delivered, then the status update failed.** (Added from Codex review
+    of this PR.) `approve_and_send` emails each invoice before marking it
+    sent. If the email went out and marking it sent then fails, that
+    invoice's detail entry reports `status: "sent_unrecorded"`,
+    `email_sent: true`, `retryable: false`, and an error saying the email
+    was sent and must not be sent again. A failure before the email is sent
+    keeps today's error entry, which is safe to retry.
 
 ### Review Contract
 
@@ -82,6 +89,12 @@ Contract only, no runtime change. Slice B2 (#2573) implements it.
     table in `atlas_brain/mcp/invoicing_server.py`. A new undeclared tool
     fails `test_every_invoicing_tool_declares_a_retry_class`, which reads
     the servers' registered tool lists.
+  - 20, delivered then the status update failed: on a real throwaway
+    schema with a capturing mail provider, `approve_and_send` sends one
+    invoice. Marking it sent then fails with a connection error. The detail
+    entry is `sent_unrecorded` with `retryable: false`, and exactly one
+    email was sent. Settled by
+    `test_approve_and_send_status_failure_after_send_is_not_retryable`.
 - Reachability proof: criteria 17 and 18 call the published tools through
   FastMCP. Criterion 19 reads the registered tools, not a hand list.
 - Affected surfaces (this PR): `plans/` only.
@@ -91,9 +104,9 @@ Contract only, no runtime change. Slice B2 (#2573) implements it.
 
 ### Restriction review
 
-- `retryable: false` on the three repeat-duplicating writes after their
-  write began. Need: a retry there can record a payment twice or insert a
-  duplicate invoice or service. Lighter options do not meet it, since only
+- `retryable: false` on the repeat-duplicating writes after their write
+  began. Need: a retry there can record a payment twice, insert a duplicate
+  invoice or service, or email a customer the same invoice twice. Lighter options do not meet it, since only
   a key could make the retry safe and that is a new input (not imposed).
   Kept.
 - Not imposed: a new idempotency key for `create_invoice` or
@@ -103,7 +116,8 @@ Contract only, no runtime change. Slice B2 (#2573) implements it.
 
 - The retry-unsafe writes (E4): CLOSED, ENUMERATED. They are the declared
   repeat-duplicating entries of the retry-class table: today
-  `create_invoice`, `create_service`, and `record_payment` without a key.
+  `create_invoice`, `create_service`, `record_payment` without a key, and
+  `approve_and_send` (email delivery).
   Criterion 19 makes an undeclared new tool fail, so no new write defaults
   to "retryable".
 
@@ -117,6 +131,9 @@ B2 implements E4:
 - `_tool_failure_json` gains an outcome-unknown variant for the three
   writes, used from their write step onward.
 - `record_payment` re-reads the invoice in its own guard after the commit.
+- `approve_and_send` records that an invoice's email was sent before it
+  marks the invoice sent, and reports `sent_unrecorded` if marking fails
+  after the send.
 - `invoicing_server.py` declares the retry-class table, and the
   criterion-19 test compares it with the registered tools of all three
   servers.
@@ -143,5 +160,5 @@ Parked hardening: none.
 
 | File | LOC |
 |---|---:|
-| `plans/PR-MCP-Retry-Safety-Contract.md` | 147 |
-| **Total** | **147** |
+| `plans/PR-MCP-Retry-Safety-Contract.md` | 164 |
+| **Total** | **164** |
