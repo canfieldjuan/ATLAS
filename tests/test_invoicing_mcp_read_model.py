@@ -238,6 +238,7 @@ async def test_invoice_derived_facts_match_oracle(ledger):
 # --- criterion 2: following next_cursor returns every row exactly once ----------
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("count", [0, 1, 3, 4, 5, 12])
 async def test_list_paging_walk_returns_every_row_once(ledger, count):
     limit = 4
@@ -277,6 +278,7 @@ class _WriteAfterCount:
         return getattr(self._inner, name)
 
 
+@pytest.mark.integration
 async def test_list_count_and_page_share_one_snapshot(ledger):
     """The snapshot clause: a write between the count and the page must not
     make one response disagree with itself."""
@@ -316,6 +318,7 @@ async def test_list_count_and_page_share_one_snapshot(ledger):
 # --- criterion 3: every filter runs before the limit ------------------------------
 
 
+@pytest.mark.integration
 async def test_list_filters_apply_before_limit(ledger):
     base = datetime(2026, 11, 1, tzinfo=timezone.utc)
     # The ten newest rows match none of the probes below; matches sit past page one.
@@ -355,6 +358,7 @@ async def test_list_filters_apply_before_limit(ledger):
 # --- criterion 4 (lists): compact rows --------------------------------------------
 
 
+@pytest.mark.integration
 async def test_list_rows_are_compact(ledger):
     contact_id = await ledger.contact()
     await ledger.invoice(contact_id=contact_id, paid="40.00", due=AS_OF - timedelta(days=3), items=31)
@@ -388,6 +392,7 @@ async def test_read_tool_schemas_reject_unanswerable_input(server, tool, argumen
         await server.mcp.call_tool(tool, arguments)
 
 
+@pytest.mark.integration
 async def test_read_tools_answer_bad_cursor_and_unknown_customer(ledger):
     for _ in range(3):
         await ledger.invoice()
@@ -421,6 +426,7 @@ async def test_read_tools_answer_bad_cursor_and_unknown_customer(ledger):
 # --- criterion 6 (lists): test rows hidden unless asked for ----------------------
 
 
+@pytest.mark.integration
 async def test_test_rows_hidden_from_lists(ledger):
     real = await ledger.invoice()
     fixture = await ledger.invoice(source="test")
