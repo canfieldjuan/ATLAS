@@ -111,6 +111,10 @@ Max files: 9
       Settled by `test_read_tools_answer_bad_cursor_and_unknown_customer`.
   - **6, list half.** Test rows are hidden by default and shown flagged with
     `include_test`. Settled by `test_test_rows_hidden_from_lists`.
+  - **Integration marking.** Every new database test carries
+    `@pytest.mark.integration`, which part 1's
+    `test_database_tests_are_marked_integration` enforces for the whole
+    file. With `-m "not integration"`, only the schema and closure tests run.
   - **Mutation runs.** Each mutant fails its test:
     - V2 to V5, as in part 1;
     - the context filter moved after the limit;
