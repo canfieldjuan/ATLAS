@@ -174,6 +174,7 @@ def _oracle(status: str, total: Decimal, paid: Decimal, due: date, source, as_of
     return state, float(owed), days, source == "test"
 
 
+@pytest.mark.integration
 async def test_invoice_derived_facts_match_oracle(ledger):
     expected = {}
     for status in ("draft", "sent", "partial", "overdue", "paid", "void", "disputed"):
@@ -199,6 +200,7 @@ async def test_invoice_derived_facts_match_oracle(ledger):
 # --- criterion 4 (get_invoice): the full record plus the derived facts ----------
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("server", [invoicing_server, invoicing_readonly_server])
 async def test_get_invoice_keeps_full_record_and_reports_facts(ledger, server):
     seeded = await ledger.invoice(paid="40.00", due=date.today() - timedelta(days=3), items=31)
@@ -306,3 +308,21 @@ def test_derived_facts_single_owner():
     ]
     for snippet in allowed:
         assert _derived_fact_violations(snippet, "control") == [], snippet
+
+
+def test_database_tests_are_marked_integration():
+    """Every test here that writes the throwaway database is an integration
+    test, so `-m "not integration"` never selects it (AGENTS.md)."""
+    import inspect
+    import sys
+
+    module = sys.modules[__name__]
+    using_database = [
+        name for name, test in vars(module).items()
+        if name.startswith("test_") and callable(test)
+        and "ledger" in inspect.signature(test).parameters
+    ]
+    assert using_database
+    for name in using_database:
+        marks = {mark.name for mark in getattr(vars(module)[name], "pytestmark", [])}
+        assert "integration" in marks, name
