@@ -47,12 +47,14 @@ Max files: 9
      ONLY` transaction, keyset on `(created_at, id)` descending, `limit + 1`
      rows to decide `has_more` (L2).
 2. `atlas_brain/mcp/invoicing_server.py`:
-   - `InvoiceStatusFilter` (a `Literal` over the repository's vocabulary)
-     and `InvoiceListLimit` (1 to 100);
+   - `InvoiceStatusFilter` (a `Literal` over the repository's vocabulary),
+     `InvoiceListLimit` (1 to 100; `_refuse_boolean` refuses JSON true and
+     false) and `IsoDate` (`_iso_date` admits only `YYYY-MM-DD`);
    - `_admit_arguments`, which validates a direct call against FastMCP's own
      argument model for the tool;
-   - `_encode_cursor` and `_decode_cursor`: an opaque cursor bound to the
-     query that issued it;
+   - `_encode_cursor`, `_decode_cursor` and `_cursor_position`, the one
+     admission of a list cursor: an opaque cursor bound to the query that
+     issued it;
    - `_unknown_contact_json`, which answers `customer_not_found` for a
      `contact_id` that names no contact;
    - `list_invoices` and `search_invoices` on `_invoice_list_json`, with
@@ -115,6 +117,22 @@ Max files: 9
     `@pytest.mark.integration`, which part 1's
     `test_database_tests_are_marked_integration` enforces for the whole
     file. With `-m "not integration"`, only the schema and closure tests run.
+  - **Guard class closure (docs/GUARD_CLASS_CLOSURE.md requirement 3).**
+    - `test_argument_admission_closes_the_class` generates, on both
+      servers, tool families x arguments x admit/refuse tokens x containers
+      (scalar, list, object, JSON list text). It compares FastMCP's own
+      boundary (pre-parse, then the argument model) and `_admit_arguments`
+      with an oracle from the contract: only a bare admitted token passes.
+    - `test_cursor_admission_closes_the_class` generates payload-field tokens
+      x representations x issuing query. Only base64url (padding optional)
+      of a well-formed payload for this query is admitted, at its position.
+    - Writing the grammar found two gaps, now fixed:
+      - JSON `true`/`false` read as `limit` 1/0, and dates admitted
+        timestamps, datetimes, week dates and compact dates;
+      - a cursor with `"v": true` passed the version check.
+    - Ten guard mutants (boolean limit, date regex, datetime objects,
+      untyped dates, open-string status, cursor version, timezone, kind,
+      fingerprint, lax base64) each fail these tests.
   - **Mutation runs.** Each mutant fails its test:
     - V2 to V5, as in part 1;
     - the context filter moved after the limit;
@@ -143,7 +161,7 @@ Max files: 9
 ### Boundary-change enumeration
 
 - Boundary path/seam: `_admit_arguments` and the typed signatures (argument
-  admission); `_decode_cursor` (cursor admission); `_unknown_contact_json`.
+  admission); `_cursor_position` (cursor admission); `_unknown_contact_json`.
 - Replaced-path behaviors:
   - a malformed `contact_id` used to be dropped and is now refused;
   - an unknown status used to return zero rows and is now refused;
@@ -197,9 +215,9 @@ may be needed; that is an operator step.
     a numeric keyword;
   - should fail and did: `limit` 0 and 101, `status: Open`, `limit` 101 on
     a direct call, and an empty cursor;
-  - `limit: true` is admitted as 1 (pydantic's lax `int`). Paging stays
-    honest, and strict mode would also refuse the numeric strings that some
-    clients send.
+  - `limit: true` was admitted as 1 by pydantic's lax `int`. Writing the
+    grammar showed that, and `_refuse_boolean` now refuses it. Numeric text
+    such as `"25"` stays admitted, because its meaning is the same number.
 
 ## Intentional
 
@@ -207,6 +225,8 @@ may be needed; that is an operator step.
   `as_of`, `returned`, `total_matching`, `has_more` and `next_cursor` are
   added. `count` is removed. Full detail is one `get_invoice` call away.
 - **`limit` defaults to 25** (was 50, silently capped at 200).
+- **Date filters are `YYYY-MM-DD` only,** as the descriptions already said.
+  A date and time, a timestamp or a week date is refused, not reinterpreted.
 - **`search_invoices` gains `business_context_id`,** because the contract
   makes it `list_invoices` plus keyword and dates.
 - **Refusals carry no list keys.** `invalid_argument` and
