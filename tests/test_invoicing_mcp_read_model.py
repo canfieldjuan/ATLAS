@@ -451,6 +451,7 @@ async def test_test_rows_hidden_from_lists(ledger):
 # --- criterion 6 (drafts): test drafts are listed, flagged ----------------------
 
 
+@pytest.mark.integration
 async def test_test_rows_hidden_from_lists_but_not_from_drafts(ledger):
     real_draft = await ledger.invoice(status="draft")
     test_draft = await ledger.invoice(status="draft", source="test")
@@ -466,6 +467,7 @@ async def test_test_rows_hidden_from_lists_but_not_from_drafts(ledger):
         assert drafts["returned"] == drafts["total_matching"] == 2 and drafts["has_more"] is False
 
 
+@pytest.mark.integration
 async def test_pending_drafts_report_more_than_the_page(ledger):
     contact_id = await ledger.contact()
     context_drafts, contact_drafts = set(), set()
