@@ -22,6 +22,20 @@ class DatabaseUnavailableError(StorageError):
         )
 
 
+class DatabasePoolNotInitializedError(DatabaseUnavailableError, RuntimeError):
+    """Raised when the shared pool was never initialized or has been closed.
+
+    An unavailable database, typed at its producer (``DatabasePool``) so
+    outage classifiers recognize it. It is still a ``RuntimeError`` so every
+    existing ``except RuntimeError`` keeps catching it, and its message keeps
+    the text "Database pool not initialized".
+    """
+
+    def __init__(self, message: str = "Database pool not initialized"):
+        self.operation = "database pool"
+        StorageError.__init__(self, message)
+
+
 class DatabaseOperationError(StorageError):
     """Raised when a database operation fails."""
 

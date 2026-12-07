@@ -11,6 +11,7 @@ from typing import AsyncIterator, Optional
 import asyncpg
 
 from .config import db_settings
+from .exceptions import DatabasePoolNotInitializedError
 
 logger = logging.getLogger("atlas.storage.database")
 
@@ -77,7 +78,9 @@ class DatabasePool:
     async def acquire(self) -> asyncpg.Connection:
         """Acquire a connection from the pool."""
         if not self.is_initialized:
-            raise RuntimeError("Database pool not initialized. Call initialize() first.")
+            raise DatabasePoolNotInitializedError(
+                "Database pool not initialized. Call initialize() first."
+            )
         return await self._pool.acquire()
 
     async def acquire_raw(self) -> asyncpg.Connection:
@@ -87,7 +90,9 @@ class DatabasePool:
         pool slot.
         """
         if not self.is_initialized:
-            raise RuntimeError("Database pool not initialized. Call initialize() first.")
+            raise DatabasePoolNotInitializedError(
+                "Database pool not initialized. Call initialize() first."
+            )
         return await asyncpg.connect(
             **db_settings.connection_kwargs(command_timeout=60),
         )
@@ -100,31 +105,31 @@ class DatabasePool:
     async def execute(self, query: str, *args) -> str:
         """Execute a query and return the status."""
         if not self.is_initialized:
-            raise RuntimeError("Database pool not initialized")
+            raise DatabasePoolNotInitializedError()
         return await self._pool.execute(query, *args)
 
     async def fetch(self, query: str, *args) -> list:
         """Execute a query and return all rows."""
         if not self.is_initialized:
-            raise RuntimeError("Database pool not initialized")
+            raise DatabasePoolNotInitializedError()
         return await self._pool.fetch(query, *args)
 
     async def fetchrow(self, query: str, *args) -> Optional[asyncpg.Record]:
         """Execute a query and return a single row."""
         if not self.is_initialized:
-            raise RuntimeError("Database pool not initialized")
+            raise DatabasePoolNotInitializedError()
         return await self._pool.fetchrow(query, *args)
 
     async def fetchval(self, query: str, *args):
         """Execute a query and return a single value."""
         if not self.is_initialized:
-            raise RuntimeError("Database pool not initialized")
+            raise DatabasePoolNotInitializedError()
         return await self._pool.fetchval(query, *args)
 
     async def executemany(self, query: str, args_iterable) -> None:
         """Execute the same query for multiple argument tuples."""
         if not self.is_initialized:
-            raise RuntimeError("Database pool not initialized")
+            raise DatabasePoolNotInitializedError()
         await self._pool.executemany(query, args_iterable)
 
     @asynccontextmanager
@@ -142,7 +147,7 @@ class DatabasePool:
             asyncpg.Connection with active transaction
         """
         if not self.is_initialized:
-            raise RuntimeError("Database pool not initialized")
+            raise DatabasePoolNotInitializedError()
 
         async with self._pool.acquire() as conn:
             async with conn.transaction():
