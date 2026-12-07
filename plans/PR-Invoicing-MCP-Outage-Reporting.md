@@ -10,7 +10,10 @@ answered "Customer not found", and other tools answered a bare "Internal
 error". The model then reported a database outage as a fact about the
 customer. B1 (#2572, `plans/PR-Storage-Unavailable-Classifier.md`) gave
 Atlas one typed classifier for an unavailable database; this PR uses it in
-the tools.
+the tools. It also implements the contract amendment E4
+(`plans/PR-MCP-Retry-Safety-Contract.md`, #2574). The amendment came from
+the Codex review of this PR: a retry must be offered only when it cannot
+repeat an effect.
 
 ### Problem-derived contract
 
@@ -36,6 +39,7 @@ the tools.
 
 Ownership lane: mcp/shared-db-lifecycle
 Slice phase: Production hardening
+Max files: 6
 
 1. `atlas_brain/mcp/invoicing_server.py`:
    - `_DATABASE_UNAVAILABLE_RESPONSE`, `_database_unavailable_json` and
@@ -50,9 +54,21 @@ Slice phase: Production hardening
      `create_invoice` and `create_service`.
 2. `atlas_brain/mcp/invoicing_draft_writer_server.py`: its two handlers use
    the same helper.
-3. Tests: `tests/test_invoicing_mcp_outage_reporting.py` (new), and the
-   criterion-13 scan in `tests/test_storage_database_availability.py` now
-   also requires the invoicing MCP to import the shared classifier.
+3. E4 in `atlas_brain/mcp/invoicing_server.py`:
+   - `_OUTCOME_UNKNOWN_RESPONSE` and `_tool_failure_json`'s
+     `repeat_would_duplicate` flag, set from the write step of
+     `create_invoice`, `create_service`, and an unkeyed `record_payment`;
+   - `record_payment` re-reads the invoice in its own guard after the
+     commit;
+   - `approve_and_send` records that an email went out before marking the
+     invoice sent, and reports `sent_unrecorded`;
+   - `TOOL_RETRY_CLASSES`, every published tool's declared retry class.
+4. Tests:
+   - `tests/test_invoicing_mcp_outage_reporting.py` (new);
+   - the criterion-13 scan in `tests/test_storage_database_availability.py`
+     now also requires the invoicing MCP to import the shared classifier;
+   - two `approve_and_send` tests in
+     `tests/test_invoicing_approve_and_send_selection.py`.
 
 ### Review Contract
 
@@ -81,6 +97,26 @@ Slice phase: Production hardening
   - 13, one classifier: the invoicing MCP imports
     `atlas_brain.storage.availability`. Settled by
     `test_unavailable_classifier_single_owner`.
+  - 17, outcome unknown: an outage at the write step of `create_invoice`,
+    `create_service` and an unkeyed `record_payment` answers the
+    outcome-unknown payload. A keyed `record_payment`, and an outage before
+    the write (the invoice lookup), answer E1. Settled by
+    `test_unsafe_writes_report_outcome_unknown`.
+  - 18, committed then the re-read failed: on a real schema, a payment
+    commits, the invoice re-read loses its connection, and the call answers
+    success with `invoice_status: "unknown"` and exactly one payment row.
+    Settled by `test_record_payment_refresh_outage_reports_success_once`.
+  - 19, every published tool of the three servers is declared in
+    `TOOL_RETRY_CLASSES`. There are no stale entries, and every read-only
+    tool is a read. Settled by
+    `test_every_invoicing_tool_declares_a_retry_class`, with a negative
+    control.
+  - 20, delivered then the status update failed: one email is sent, marking
+    the invoice sent fails, and the entry is `sent_unrecorded` with
+    `retryable: false`, the invoice still a draft. Settled by
+    `test_approve_and_send_status_failure_after_send_is_not_retryable`. A
+    failure before the send keeps today's error: settled by
+    `test_approve_and_send_failure_before_send_keeps_retry_safe_error`.
 - Reachability proof: every test calls the published tools through
   `mcp.call_tool`, with real repositories and the real CRM provider.
 - Affected surfaces: the invoicing write, read-only and draft-writer MCP
@@ -88,7 +124,7 @@ Slice phase: Production hardening
 - Risk areas: an outage still reported as "not found"; a non-outage reported
   as retryable; an invoice created without its contact; a changed success
   payload.
-- Reviewer rules triggered: R1, R2, R3, R5 (`atlas_brain/mcp/**`).
+- Reviewer rules triggered: R1, R2, R3, R5 (`atlas_brain/mcp/**`), R8.
 
 ### Boundary-change enumeration
 
@@ -114,6 +150,7 @@ pick this up only on an operator-approved cutover and restart.
 - `atlas_brain/mcp/invoicing_draft_writer_server.py`
 - `atlas_brain/mcp/invoicing_server.py`
 - `plans/PR-Invoicing-MCP-Outage-Reporting.md`
+- `tests/test_invoicing_approve_and_send_selection.py`
 - `tests/test_invoicing_mcp_outage_reporting.py`
 - `tests/test_storage_database_availability.py`
 
@@ -127,6 +164,13 @@ with its traceback and answers the existing payload with "Internal error",
 catches only an outage (returning `unavailable`) and lets any other failure
 propagate. Its callers resolve inside their `try`, so a non-outage lookup
 failure becomes E3, never "not found".
+
+E4 adds a `repeat_would_duplicate` flag to `_tool_failure_json`, set from
+the write step of the three repeat-duplicating writes, which turns an outage
+into the non-retryable outcome-unknown payload. `record_payment` marks
+`write_started` before the commit and guards its post-commit re-read.
+`approve_and_send` sets `email_sent` after the provider accepts the email.
+`TOOL_RETRY_CLASSES` is the declared table the criterion-19 test checks.
 
 ## Intentional
 
@@ -148,10 +192,11 @@ Parked hardening: none.
 
 ## Verification
 
-- `tests/test_invoicing_mcp_outage_reporting.py` with
-  `tests/test_storage_database_availability.py`: 30 passed.
+- `tests/test_invoicing_mcp_outage_reporting.py`,
+  `tests/test_storage_database_availability.py` and
+  `tests/test_invoicing_approve_and_send_selection.py`: 59 passed.
 - Every test file that imports `atlas_brain.mcp`, plus the storage
-  classifier and pool tests (39 files): 1571 passed, 6 skipped, 15 failed.
+  classifier and pool tests (39 files): 1576 passed, 6 skipped, 15 failed.
   The 15 failures are the identical set on main: they need populated tables
   such as `customer_services`, or are mocked provider expectations unrelated
   to this change.
@@ -167,15 +212,20 @@ Parked hardening: none.
     created without its contact, and its test fails. An earlier version of
     that test used a dead pool, where the later insert failed anyway, so the
     mutation survived. The test now keeps invoices up and fails only the
-    contact lookup.
+    contact lookup;
+  - E4, one mutation per clause, each failing exactly its test:
+    `record_payment`'s flag dropped (17), its guarded re-read removed (18),
+    `create_invoice`'s flag dropped (17), `create_service`'s flag dropped
+    (17), `email_sent` never set (20), and a table entry removed (19).
 
 ## Estimated diff size
 
 | File | LOC |
 |---|---:|
 | `atlas_brain/mcp/invoicing_draft_writer_server.py` | 10 |
-| `atlas_brain/mcp/invoicing_server.py` | 175 |
-| `plans/PR-Invoicing-MCP-Outage-Reporting.md` | 181 |
-| `tests/test_invoicing_mcp_outage_reporting.py` | 268 |
+| `atlas_brain/mcp/invoicing_server.py` | 285 |
+| `plans/PR-Invoicing-MCP-Outage-Reporting.md` | 231 |
+| `tests/test_invoicing_approve_and_send_selection.py` | 48 |
+| `tests/test_invoicing_mcp_outage_reporting.py` | 417 |
 | `tests/test_storage_database_availability.py` | 6 |
-| **Total** | **640** |
+| **Total** | **997** |
