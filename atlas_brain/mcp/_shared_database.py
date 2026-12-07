@@ -70,6 +70,7 @@ class SharedDatabaseOwner:
         self._lock: Optional[asyncio.Lock] = None
         self._lock_loop: Optional[asyncio.AbstractEventLoop] = None
         self._ready = False
+        self._opened = False
         self._prepare: Optional[Prepare] = None
         self._failed_attempts = 0
         self._last_failure: Optional[Exception] = None
@@ -113,6 +114,7 @@ class SharedDatabaseOwner:
 
     async def _initialize_and_prepare(self, prepare: Optional[Prepare]) -> None:
         was_initialized = self._get_db_pool().is_initialized
+        self._opened = True
         await self._init_database()
         pool = self._get_db_pool()
         if pool.is_initialized and not was_initialized:
@@ -121,9 +123,16 @@ class SharedDatabaseOwner:
             await prepare(pool)
 
     async def close(self) -> None:
-        """Close the shared pool. Called once, when the process stops serving."""
+        """Close the shared pool once, when the process stops serving.
+
+        Idempotent: the HTTP runner closes from the app's lifespan shutdown and
+        again, as a backstop, after ``serve()``; only the first call closes.
+        """
         self._ready = False
         self._prepare = None
+        if not self._opened:
+            return
+        self._opened = False
         await self._close_database()
 
 
@@ -146,21 +155,53 @@ def shared_database_lifespan(prepare: Optional[Prepare] = None):
     return _lifespan
 
 
+def _close_after_app_shutdown(app: Any) -> Any:
+    """Wrap an ASGI app so its lifespan shutdown closes the shared pool.
+
+    The close runs when the app reports ``lifespan.shutdown.complete`` (or
+    ``failed``), i.e. after the MCP session manager has stopped every
+    session, and before uvicorn's ``serve()`` returns. It cannot wait for
+    ``serve()`` to return: after a SIGTERM, uvicorn restores the default
+    handler and replays the signal on its way out of ``serve()``, which ends
+    the process before any code after ``serve()`` runs.
+    """
+
+    async def wrapped(scope, receive, send):
+        if scope["type"] != "lifespan":
+            await app(scope, receive, send)
+            return
+
+        async def send_after_close(message):
+            if message["type"] in ("lifespan.shutdown.complete", "lifespan.shutdown.failed"):
+                await get_shared_database().close()
+            await send(message)
+
+        await app(scope, receive, send_after_close)
+
+    return wrapped
+
+
 async def serve_http_with_shared_database(
     server: Any,
     prepare: Optional[Prepare] = None,
     *,
     sockets: Optional[list] = None,
 ) -> None:
-    """Await readiness, run the uvicorn ``server``, then close the pool.
+    """Await readiness, run the uvicorn ``server``, and close the pool once.
 
     Readiness runs before uvicorn rather than in the app's ASGI lifespan:
     uvicorn's ``Server.serve()`` returns normally after a lifespan startup
     failure, which would exit the process 0 and defeat ``Restart=on-failure``.
     Here a failed readiness raises out of the entry point instead.
-    ``serve()`` returns only after the app's lifespan exit has stopped the
-    MCP session manager, so the pool closes after every session has ended.
+
+    The pool closes in the app's lifespan shutdown, after the session manager
+    has stopped (see ``_close_after_app_shutdown``). The ``finally`` is the
+    backstop for paths where that shutdown never runs, such as a failed
+    readiness or an app whose startup failed.
     """
+    if server.config.loaded:
+        raise RuntimeError("serve_http_with_shared_database needs an unloaded uvicorn config")
+    server.config.app = _close_after_app_shutdown(server.config.app)
     owner = get_shared_database()
     try:
         await owner.ensure_ready(prepare)

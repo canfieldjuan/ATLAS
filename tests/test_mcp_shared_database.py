@@ -18,9 +18,12 @@ import asyncio
 import functools
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
+import textwrap
+import time
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -446,3 +449,88 @@ async def test_shutdown_closes_pool_after_sessions(throwaway_database):
     assert events.count("pool-close") == 1
     assert events.index("pool-close") > events.index("session-end")
     assert not db_module.get_db_pool().is_initialized
+
+
+_SIGTERM_SERVER = textwrap.dedent(
+    """
+    import pathlib, sys
+    import uvicorn
+    from mcp.server.fastmcp import FastMCP
+    from atlas_brain.mcp import _shared_database as sd
+
+    marker = pathlib.Path(sys.argv[1])
+
+    class Pool:
+        is_initialized = False
+
+    pool = Pool()
+
+    async def init():
+        pool.is_initialized = True
+
+    async def close():
+        marker.write_text("closed")
+
+    sd._OWNER = sd.SharedDatabaseOwner(
+        init_database_fn=init, get_db_pool_fn=lambda: pool, close_database_fn=close
+    )
+    probe = FastMCP("sigterm-probe", lifespan=sd.shared_database_lifespan())
+    sd.run_http_with_shared_database(
+        uvicorn.Config(
+            probe.streamable_http_app(),
+            host="127.0.0.1",
+            port=int(sys.argv[2]),
+            log_level="warning",
+        )
+    )
+    """
+)
+
+
+def test_sigterm_shutdown_closes_pool_before_exit(tmp_path):
+    """systemd stops a unit with SIGTERM. uvicorn replays a captured SIGTERM
+    on its way out of serve(), which ends the process before any code after
+    serve() runs, so the close must happen in the app's lifespan shutdown."""
+    marker = tmp_path / "closed"
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": os.environ.get("HOME", str(tmp_path)),
+        "PYTHONPATH": str(ROOT),
+    }
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _SIGTERM_SERVER, str(marker), str(port)],
+        cwd=tmp_path,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+                break
+            except OSError:
+                if proc.poll() is not None or time.monotonic() > deadline:
+                    raise AssertionError(f"probe server did not start: {proc.communicate()}")
+                time.sleep(0.1)
+        proc.send_signal(signal.SIGTERM)
+        _, stderr = proc.communicate(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+
+    assert marker.exists() and marker.read_text() == "closed", stderr
+    assert proc.returncode in (0, -signal.SIGTERM)
+
+
+async def test_owner_close_is_idempotent(fresh_owner):
+    await fresh_owner.owner.ensure_ready(None)
+    await fresh_owner.owner.close()
+    await fresh_owner.owner.close()
+    assert fresh_owner.events == ["init", "close"]
