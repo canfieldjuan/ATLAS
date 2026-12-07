@@ -180,6 +180,6 @@ operator-approved cutover and restart.
 | `.github/workflows/atlas_invoicing_checks.yml` | 3 |
 | `atlas_brain/mcp/invoicing_server.py` | 15 |
 | `atlas_brain/storage/repositories/invoice.py` | 105 |
-| `plans/PR-Invoicing-MCP-Derived-Facts.md` | 179 |
+| `plans/PR-Invoicing-MCP-Derived-Facts.md` | 185 |
 | `tests/test_invoicing_mcp_read_model.py` | 308 |
-| **Total** | **610** |
+| **Total** | **616** |
