@@ -31,11 +31,11 @@ import json
 import logging
 import sys
 import uuid as _uuid
-from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from mcp.server.fastmcp import FastMCP
+from ._shared_database import shared_database_lifespan
 
 logger = logging.getLogger("atlas.mcp.calendar")
 
@@ -49,14 +49,7 @@ def _is_uuid(value: str) -> bool:
         return False
 
 
-@asynccontextmanager
-async def _lifespan(server):
-    """Initialize DB pool on startup, close on shutdown."""
-    from ..storage.database import init_database, close_database
-    await init_database()
-    logger.info("Calendar MCP: DB pool initialized")
-    yield
-    await close_database()
+_lifespan = shared_database_lifespan()
 
 
 mcp = FastMCP(
@@ -550,10 +543,15 @@ if __name__ == "__main__":
     sse_mode = "--sse" in sys.argv
     if sse_mode:
         from ..config import settings
-        from .auth import run_sse_with_auth
+        from ._shared_database import run_http_with_shared_database
+        from .auth import sse_uvicorn_config
 
         mcp.settings.host = settings.mcp.host
         mcp.settings.port = settings.mcp.calendar_port
-        run_sse_with_auth(mcp, settings.mcp.host, settings.mcp.calendar_port)
+        run_http_with_shared_database(
+            sse_uvicorn_config(mcp, settings.mcp.host, settings.mcp.calendar_port)
+        )
     else:
-        mcp.run(transport="stdio")
+        from ._shared_database import run_stdio_with_shared_database
+
+        run_stdio_with_shared_database(mcp)

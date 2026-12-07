@@ -140,7 +140,13 @@ class _Pool:
         self.is_initialized = initialized
 
 
-def _lifespan_fakes(pool):
+def _lifespan_fakes(pool, migrate=None):
+    """Drive the CRM server's preparation through a fresh shared MCP owner."""
+    import functools
+
+    import atlas_brain.mcp.crm_server as crm_server
+    from atlas_brain.mcp._shared_database import SharedDatabaseOwner
+
     ran = []
     closed = []
 
@@ -153,12 +159,15 @@ def _lifespan_fakes(pool):
     async def _migrate(p, *, only=None):
         ran.append((p, only))
 
-    return {
-        "init_database_fn": _init,
-        "get_db_pool_fn": lambda: pool,
-        "run_migrations_fn": _migrate,
-        "close_database_fn": _close,
-    }, ran, closed
+    owner = SharedDatabaseOwner(
+        init_database_fn=_init,
+        get_db_pool_fn=lambda: pool,
+        close_database_fn=_close,
+    )
+    prepare = functools.partial(
+        crm_server._prepare_crm_database, run_migrations_fn=migrate or _migrate
+    )
+    return owner, prepare, ran, closed
 
 
 @pytest.mark.asyncio
@@ -166,11 +175,13 @@ async def test_crm_lifespan_runs_migrations_when_pool_is_up():
     import atlas_brain.mcp.crm_server as crm_server
 
     pool = _Pool(initialized=True)
-    fns, ran, closed = _lifespan_fakes(pool)
-    async with crm_server._database_lifespan(**fns):
-        pass
+    owner, prepare, ran, closed = _lifespan_fakes(pool)
+    await owner.ensure_ready(prepare)
+    await owner.ensure_ready(prepare)
+    assert closed == [], "readiness never closes the shared pool"
+    await owner.close()
     assert closed == [True]
-    assert len(ran) == 1
+    assert len(ran) == 1, "prepared once per process, not per session"
     applied_pool, only = ran[0]
     assert applied_pool is pool
     # NOT the whole chain: 076+ reference an out-of-band product_metadata table
@@ -182,15 +193,12 @@ async def test_crm_lifespan_runs_migrations_when_pool_is_up():
 
 @pytest.mark.asyncio
 async def test_crm_lifespan_skips_migrations_loudly_when_pool_is_down(caplog):
-    import atlas_brain.mcp.crm_server as crm_server
-
     pool = _Pool(initialized=False)
-    fns, ran, closed = _lifespan_fakes(pool)
+    owner, prepare, ran, closed = _lifespan_fakes(pool)
     with caplog.at_level(logging.WARNING):
-        async with crm_server._database_lifespan(**fns):
-            pass
+        await owner.ensure_ready(prepare)
     assert ran == []
-    assert closed == [True]
+    assert closed == []
     assert any("migrations skipped" in r.getMessage() for r in caplog.records)
 
 
@@ -449,20 +457,19 @@ async def test_crm_lifespan_survives_a_failing_prerequisite_migration(caplog):
     """R4/R12: a migration failure must degrade the Gmail binding to its
     documented fail-closed state, not abort the CRM server. Contacts, tickets
     and appointments do not depend on migration 350."""
-    import atlas_brain.mcp.crm_server as crm_server
 
     pool = _Pool(initialized=True)
-    fns, ran, closed = _lifespan_fakes(pool)
-    served = []
 
     async def _boom(p, *, only=None):
         raise RuntimeError("relation \"product_metadata\" does not exist")
 
-    fns["run_migrations_fn"] = _boom
+    owner, prepare, ran, closed = _lifespan_fakes(pool, migrate=_boom)
+    served = []
 
     with caplog.at_level(logging.WARNING):
-        async with crm_server._database_lifespan(**fns):
-            served.append(True)
+        await owner.ensure_ready(prepare)
+        served.append(True)
+    await owner.close()
 
     assert served == [True], "the server must still come up and serve tools"
     assert closed == [True], "shutdown must still run"

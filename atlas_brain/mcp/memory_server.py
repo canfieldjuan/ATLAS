@@ -34,11 +34,12 @@ import asyncio
 import json
 import logging
 import sys
-from contextlib import asynccontextmanager
 from typing import Optional
 from uuid import UUID
 
 from mcp.server.fastmcp import FastMCP
+
+from ._shared_database import shared_database_lifespan
 
 logger = logging.getLogger("atlas.mcp.memory")
 
@@ -57,15 +58,12 @@ MAX_DAYS = 365
 # Lifespan
 # ---------------------------------------------------------------------------
 
-@asynccontextmanager
-async def _lifespan(server):
-    """Initialize DB pool (fatal) and check Graphiti health (warn-only)."""
-    from ..storage.database import init_database, close_database
+async def _prepare(pool) -> None:
+    """Check Graphiti health once per process (warn-only).
 
-    await init_database()
-    logger.info("Memory MCP: DB pool initialized")
-
-    # Non-blocking Graphiti health check
+    The shared MCP database owner initializes the pool first (a failure there
+    is fatal) and never closes it per session.
+    """
     try:
         rag = _rag()
         healthy = await rag.health_check()
@@ -76,8 +74,8 @@ async def _lifespan(server):
     except Exception as e:
         logger.warning("Memory MCP: Graphiti health check failed: %s -- graph tools will return empty results", e)
 
-    yield
-    await close_database()
+
+_lifespan = shared_database_lifespan(_prepare)
 
 
 # ---------------------------------------------------------------------------
@@ -942,7 +940,7 @@ async def get_context(
 
 if __name__ == "__main__":
     if "--sse" in sys.argv:
-        import anyio
+        from ._shared_database import run_http_with_shared_database
         import uvicorn
         from ..config import settings
         from mcp.server.transport_security import TransportSecuritySettings
@@ -956,16 +954,16 @@ if __name__ == "__main__":
         # Falls back to legacy SSE for older clients automatically
         app = mcp.streamable_http_app()
 
-        async def _serve():
-            config = uvicorn.Config(
+        run_http_with_shared_database(
+            uvicorn.Config(
                 app,
                 host=settings.mcp.host,
                 port=settings.mcp.memory_port,
                 log_level="info",
-            )
-            server = uvicorn.Server(config)
-            await server.serve()
-
-        anyio.run(_serve)
+            ),
+            _prepare,
+        )
     else:
-        mcp.run(transport="stdio")
+        from ._shared_database import run_stdio_with_shared_database
+
+        run_stdio_with_shared_database(mcp, _prepare)

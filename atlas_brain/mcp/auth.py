@@ -53,25 +53,34 @@ def apply_auth_middleware(app):
     return BearerAuthMiddleware(app, token=token)
 
 
+def sse_uvicorn_config(mcp, host: str, port: int):
+    """Build the uvicorn config for the SSE app with auth middleware applied."""
+    import uvicorn
+
+    secured_app = apply_auth_middleware(mcp.sse_app())
+    return uvicorn.Config(
+        secured_app,
+        host=host,
+        port=port,
+        log_level=mcp.settings.log_level.lower(),
+    )
+
+
 def run_sse_with_auth(mcp, host: str, port: int) -> None:
     """
     Build the SSE app, apply auth middleware, then run uvicorn.
-    Replaces the mcp.run(transport='sse') call in each server's entry point.
+
+    For servers with no database only. A server whose lifespan uses the
+    shared pool runs ``sse_uvicorn_config`` through
+    ``_shared_database.run_http_with_shared_database`` instead, so the pool is
+    opened before serving and closed once after the last session.
     """
     import anyio
     import uvicorn
 
-    starlette_app = mcp.sse_app()
-    secured_app = apply_auth_middleware(starlette_app)
+    config = sse_uvicorn_config(mcp, host, port)
 
     async def _serve():
-        config = uvicorn.Config(
-            secured_app,
-            host=host,
-            port=port,
-            log_level=mcp.settings.log_level.lower(),
-        )
-        server = uvicorn.Server(config)
-        await server.serve()
+        await uvicorn.Server(config).serve()
 
     anyio.run(_serve)

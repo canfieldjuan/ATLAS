@@ -553,7 +553,7 @@ def _streamable_http_app():
 
 if __name__ == "__main__":
     if "--sse" in sys.argv:
-        import anyio
+        from ._shared_database import run_http_with_shared_database
         import uvicorn
         from mcp.server.transport_security import TransportSecuritySettings
 
@@ -573,16 +573,15 @@ if __name__ == "__main__":
                 enable_dns_rebinding_protection=False,
             )
 
-        async def _serve():
-            config = uvicorn.Config(
+        run_http_with_shared_database(
+            uvicorn.Config(
                 _streamable_http_app(),
                 host=host,
                 port=port,
                 log_level="info",
             )
-            server = uvicorn.Server(config)
-            await server.serve()
-
-        anyio.run(_serve)
+        )
     else:
-        mcp.run(transport="stdio")
+        from ._shared_database import run_stdio_with_shared_database
+
+        run_stdio_with_shared_database(mcp)
