@@ -33,6 +33,16 @@ DATABASE_UNAVAILABLE = {
     "retryable": True,
     "error": "The invoicing database is unavailable; retry shortly.",
 }
+OUTCOME_UNKNOWN = {
+    "success": False,
+    "error_code": "database_unavailable",
+    "retryable": False,
+    "outcome": "unknown",
+    "error": (
+        "The invoicing database became unavailable during this change, so it "
+        "may or may not have been saved. Check before retrying."
+    ),
+}
 
 
 async def _call(server, name: str, arguments: dict) -> dict:
@@ -266,3 +276,142 @@ async def test_unexpected_contact_lookup_failure_is_never_not_found(dead_pool):
         {"service_name": "Weekly clean", "calendar_keyword": "probe", "rate": 100.0, "email": "someone@example.test"},
     )
     assert result["error"] == "Internal error" and result["error_code"] == "internal_error"
+
+
+# --- E4, criterion 17: a write a repeat would duplicate is not retryable ---
+
+
+class _OutageOn:
+    """A repository whose named methods lose their connection; any other call
+    is a test failure, so the tool must reach the write step it names."""
+
+    def __init__(self, *failing, lookup=None):
+        self._failing = set(failing)
+        self._lookup = lookup
+
+    def __getattr__(self, name):
+        async def call(*args, **kwargs):
+            if name in self._failing:
+                raise ConnectionResetError(f"connection lost in {name}")
+            if name in ("get_by_id", "get_by_number") and self._lookup is not None:
+                return self._lookup
+            raise AssertionError(f"unexpected repository call {name}")
+
+        return call
+
+
+def _found_invoice():
+    return {"id": uuid4(), "invoice_number": "OUTAGE-PROBE", "contact_id": None, "status": "sent"}
+
+
+async def test_unsafe_writes_report_outcome_unknown(dead_pool):
+    from atlas_brain.storage.repositories import customer_service as service_repo_mod
+
+    contact = str(uuid4())
+    invoice_repo_mod._invoice_repo = _OutageOn("create")
+    created = await _call(
+        invoicing_server,
+        "create_invoice",
+        {"customer_name": "Outage Probe", "contact_id": contact, "line_items": [{"description": "x", "quantity": 1, "unit_price": 1}]},
+    )
+    assert created == OUTCOME_UNKNOWN
+
+    saved_service_repo = service_repo_mod._customer_service_repo
+    service_repo_mod._customer_service_repo = _OutageOn("create")
+    try:
+        service = await _call(
+            invoicing_server,
+            "create_service",
+            {"service_name": "Weekly clean", "calendar_keyword": "probe", "rate": 100.0, "contact_id": contact},
+        )
+    finally:
+        service_repo_mod._customer_service_repo = saved_service_repo
+    assert service == OUTCOME_UNKNOWN
+
+    invoice = _found_invoice()
+    invoice_repo_mod._invoice_repo = _OutageOn("record_payment_with_outcome", lookup=invoice)
+    payment = {"invoice_id": str(invoice["id"]), "amount": 10.0}
+    assert await _call(invoicing_server, "record_payment", payment) == OUTCOME_UNKNOWN
+    keyed = {**payment, "idempotency_key": "outage-retry-key"}
+    assert await _call(invoicing_server, "record_payment", keyed) == DATABASE_UNAVAILABLE
+
+    invoice_repo_mod._invoice_repo = _OutageOn("get_by_id")
+    assert await _call(invoicing_server, "record_payment", payment) == DATABASE_UNAVAILABLE, (
+        "an outage before the write began stays retryable"
+    )
+
+
+# --- E4, criterion 18: committed, then the invoice re-read failed ---------
+
+
+class _RefreshOutage:
+    """The real repository, except that its second invoice read (the re-read
+    after the payment commits) loses its connection."""
+
+    def __init__(self, real):
+        self._real = real
+        self.reads = 0
+
+    async def get_by_id(self, *args, **kwargs):
+        self.reads += 1
+        if self.reads == 2:
+            raise ConnectionResetError("connection lost after the payment committed")
+        return await self._real.get_by_id(*args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+async def test_record_payment_refresh_outage_reports_success_once(ledger):
+    contact = ledger
+    created = await _call(
+        invoicing_server,
+        "create_invoice",
+        {
+            "customer_name": "Refresh Probe",
+            "contact_id": str(contact),
+            "line_items": [{"description": "Cleaning", "quantity": 1, "unit_price": 100}],
+        },
+    )
+    assert created["success"] is True
+    invoice_id = created["invoice"]["id"]
+    sent = await _call(invoicing_server, "send_invoice", {"invoice_id": str(invoice_id), "method": "manual"})
+    assert sent["success"] is True, "a draft is not open for payment"
+
+    invoice_repo_mod._invoice_repo = _RefreshOutage(invoice_repo_mod.get_invoice_repo())
+    result = await _call(invoicing_server, "record_payment", {"invoice_id": str(invoice_id), "amount": 25.0})
+
+    assert result["success"] is True
+    assert result["invoice_status"] == "unknown"
+    assert "retryable" not in result
+    rows = await db_module.get_db_pool().fetchval(
+        "SELECT count(*) FROM invoice_payments WHERE invoice_id = $1", invoice_id
+    )
+    assert rows == 1
+
+
+# --- E4, criterion 19: every published tool declares its retry class ------
+
+_RETRY_CLASSES = {"read", "state_setting", "keyed", "repeat_duplicating"}
+
+
+def _undeclared(names, table):
+    return sorted(set(names) - set(table))
+
+
+async def test_every_invoicing_tool_declares_a_retry_class():
+    from atlas_brain.mcp import invoicing_draft_writer_server
+
+    table = invoicing_server.TOOL_RETRY_CLASSES
+    assert _undeclared({"a_new_write_tool"}, table) == ["a_new_write_tool"], "the check must catch a new tool"
+    assert set(table.values()) <= _RETRY_CLASSES
+
+    registered = {}
+    for server in (invoicing_server, invoicing_readonly_server, invoicing_draft_writer_server):
+        registered[server.__name__] = {tool.name for tool in await server.mcp.list_tools()}
+    published = set().union(*registered.values())
+
+    assert _undeclared(published, table) == []
+    assert sorted(set(table) - published) == [], "no stale entries"
+    assert {table[name] for name in registered[invoicing_readonly_server.__name__]} == {"read"}
+

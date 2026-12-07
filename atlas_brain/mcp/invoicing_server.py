@@ -261,21 +261,80 @@ _DATABASE_UNAVAILABLE_RESPONSE = {
 }
 
 
+# Contract E4 (plans/PR-MCP-Retry-Safety-Contract.md): a write that a repeat
+# would duplicate must not invite a retry once its write has begun.
+_OUTCOME_UNKNOWN_RESPONSE = {
+    "success": False,
+    "error_code": "database_unavailable",
+    "retryable": False,
+    "outcome": "unknown",
+    "error": (
+        "The invoicing database became unavailable during this change, so it "
+        "may or may not have been saved. Check before retrying."
+    ),
+}
+
+# Contract E4, criterion 19: every published tool of the invoicing write,
+# read-only and draft-writer servers declares whether repeating it after an
+# outage can repeat its effect. tests/test_invoicing_mcp_outage_reporting.py
+# compares this table with the servers' registered tools, so a new tool cannot
+# silently default to "retryable".
+TOOL_RETRY_CLASSES: dict[str, str] = {
+    # Reads: repeating cannot change anything.
+    "get_invoice": "read",
+    "list_invoices": "read",
+    "search_invoices": "read",
+    "customer_balance": "read",
+    "payment_history": "read",
+    "list_services": "read",
+    "get_service": "read",
+    "list_pending_drafts": "read",
+    # State-setting writes: a repeat ends in the same state.
+    "update_invoice": "state_setting",
+    "send_invoice": "state_setting",
+    "mark_void": "state_setting",
+    "update_service": "state_setting",
+    "set_service_status": "state_setting",
+    "export_invoice_pdf": "state_setting",
+    "update_draft_invoice": "state_setting",
+    # Writes deduplicated by a required key.
+    "restore_voided_invoice": "keyed",
+    "record_customer_payment": "keyed",
+    "create_draft_invoice": "keyed",
+    # Writes a repeat would duplicate (record_payment is keyed for a call that
+    # supplies idempotency_key; without one, each call is a new payment).
+    "create_invoice": "repeat_duplicating",
+    "create_service": "repeat_duplicating",
+    "record_payment": "repeat_duplicating",
+    "approve_and_send": "repeat_duplicating",
+}
+
+
 def _database_unavailable_json() -> str:
     return json.dumps(_DATABASE_UNAVAILABLE_RESPONSE)
 
 
-def _tool_failure_json(exc: BaseException, operation: str, **failure_fields: Any) -> str:
-    """Answer a tool's unexpected failure (contract E1 and E3).
+def _tool_failure_json(
+    exc: BaseException,
+    operation: str,
+    *,
+    repeat_would_duplicate: bool = False,
+    **failure_fields: Any,
+) -> str:
+    """Answer a tool's unexpected failure (contract E1, E3 and E4).
 
     An unavailable database (``is_database_unavailable_error``) returns the
-    retryable E1 payload. Anything else keeps the tool's existing failure
+    retryable E1 payload, unless ``repeat_would_duplicate`` says a write that
+    a repeat would duplicate had begun: then it returns the non-retryable
+    outcome-unknown payload. Anything else keeps the tool's existing failure
     payload and its "Internal error" text, plus ``error_code: internal_error``
     and ``retryable: false``. Call it from inside the ``except`` block, so the
     logged traceback is the failure's.
     """
     if is_database_unavailable_error(exc):
         logger.warning("%s: invoicing database unavailable (%s)", operation, type(exc).__name__)
+        if repeat_would_duplicate:
+            return json.dumps(_OUTCOME_UNKNOWN_RESPONSE)
         return _database_unavailable_json()
     logger.exception("%s error", operation)
     return json.dumps(
@@ -418,7 +477,9 @@ async def create_invoice(
 
         return json.dumps({"success": True, "invoice": invoice}, default=str)
     except Exception as exc:
-        return _tool_failure_json(exc, "create_invoice", success=False)
+        # The guarded block begins with the insert, so an outage here may
+        # have saved the invoice; with no key, a repeat would duplicate it (E4).
+        return _tool_failure_json(exc, "create_invoice", repeat_would_duplicate=True, success=False)
 
 
 # ---------------------------------------------------------------------------
@@ -752,6 +813,7 @@ async def _record_payment_with_dependencies(
             logger.warning("record_payment rejected: %s", message)
             return json.dumps({"success": False, "error": message})
 
+    write_started = False
     try:
         # Resolve invoice by UUID or number
         if _is_uuid(invoice_id):
@@ -766,6 +828,9 @@ async def _record_payment_with_dependencies(
 
         pd = date.fromisoformat(payment_date) if payment_date else None
 
+        # From here an outage may have recorded the payment. Without a key a
+        # repeat records it again, so it must not be offered a retry (E4).
+        write_started = True
         payment_outcome = await repo.record_payment_with_outcome(
             invoice_id=iid,
             amount=amount,
@@ -777,8 +842,18 @@ async def _record_payment_with_dependencies(
         )
         payment = payment_outcome.payment
 
-        # Refresh invoice to get updated status
-        updated_inv = await repo.get_by_id(iid)
+        # Refresh invoice to get updated status. The payment is committed, so
+        # an outage here must not fail the call and invite a repeat (E4).
+        try:
+            updated_inv = await repo.get_by_id(iid)
+        except Exception as refresh_exc:
+            if not is_database_unavailable_error(refresh_exc):
+                raise
+            logger.warning(
+                "record_payment: payment recorded; invoice re-read unavailable (%s)",
+                type(refresh_exc).__name__,
+            )
+            updated_inv = None
 
         # The receipt transaction owns replay classification, so a retry does
         # not duplicate this secondary customer-history side effect.
@@ -798,7 +873,12 @@ async def _record_payment_with_dependencies(
             "amount_due": updated_inv["amount_due"] if updated_inv else None,
         }, default=str)
     except Exception as exc:
-        return _tool_failure_json(exc, "record_payment", success=False)
+        return _tool_failure_json(
+            exc,
+            "record_payment",
+            repeat_would_duplicate=write_started and normalized_idempotency_key is None,
+            success=False,
+        )
 
 
 @mcp.tool()
@@ -1155,7 +1235,8 @@ async def create_service(
 
         return json.dumps({"success": True, "service": service}, default=str)
     except Exception as exc:
-        return _tool_failure_json(exc, "create_service", success=False)
+        # As for create_invoice: an outage here may have saved the service (E4).
+        return _tool_failure_json(exc, "create_service", repeat_would_duplicate=True, success=False)
 
 
 # ---------------------------------------------------------------------------
@@ -1637,6 +1718,7 @@ async def approve_and_send(
             pdf_path = None
 
         # Send email with PDF attachment
+        email_sent = False
         try:
             invoice_for = inv.get("invoice_for") or "services rendered"
             total_str = f"${float(inv.get('total_amount', 0)):,.2f}"
@@ -1668,6 +1750,7 @@ async def approve_and_send(
                 body=email_body,
                 attachments=attachments,
             )
+            email_sent = True
 
             # Mark as sent
             now = datetime.now(timezone.utc)
@@ -1690,8 +1773,27 @@ async def approve_and_send(
                 "pdf_path": pdf_path,
             })
         except Exception as e:
-            logger.error("Failed to send invoice %s: %s", inv_num, e)
-            results["errors"].append({"invoice": inv_num, "error": str(e)})
+            if email_sent:
+                # Contract E4: the customer has the email, but the invoice is
+                # still a draft, so a repeat would email it again.
+                logger.error("Invoice %s was emailed but could not be marked sent: %s", inv_num, e)
+                message = (
+                    "The invoice email was sent, but the invoice could not be "
+                    "marked sent. Do not send it again."
+                )
+                results["details"].append({
+                    "invoice": inv_num,
+                    "customer": customer_name,
+                    "email": customer_email,
+                    "status": "sent_unrecorded",
+                    "email_sent": True,
+                    "retryable": False,
+                    "error": message,
+                })
+                results["errors"].append({"invoice": inv_num, "error": message})
+            else:
+                logger.error("Failed to send invoice %s: %s", inv_num, e)
+                results["errors"].append({"invoice": inv_num, "error": str(e)})
 
         results["processed"] += 1
 
