@@ -19,7 +19,6 @@ import logging
 import math
 import os
 import sys
-from contextlib import asynccontextmanager
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, Optional, Union
@@ -28,6 +27,7 @@ from urllib.parse import urlparse
 from mcp.server.fastmcp import FastMCP
 
 from . import invoicing_server as _full
+from ._shared_database import shared_database_lifespan
 from .invoicing_draft_writer_oauth import (
     DEFAULT_DRAFT_WRITE_SCOPE,
     InvoicingDraftWriterOAuthProvider,
@@ -150,30 +150,30 @@ async def _require_draft_invoice_schema_ready(pool: Any) -> bool:
     return True
 
 
-@asynccontextmanager
-async def _lifespan(server):
-    """Initialize, migrate, and schema-verify the DB before serving, then
-    close on shutdown -- reusing the full invoicing MCP's own lifespan (this
-    module already reuses its other internals via the ``_full`` import) so
-    this narrower write surface gets the same migration/readiness fence
-    rather than a bare, unverified ``init_database()``. A draft invoice
-    write reaches ``InvoiceRepository.create()`` and must verify the minimal
-    ``invoices`` columns it writes before accepting a request."""
-    from ..storage.database import close_database, get_db_pool, init_database
+async def _prepare(pool: Any) -> None:
+    """Run only this server's invoice migrations and its draft-schema check.
+
+    Reuses the full invoicing MCP's preparation helper (this module already
+    reuses its other internals via the ``_full`` import) with this server's
+    narrower dependencies, so it never gains the write server's migration
+    chain or receivables readiness. It runs once per process through the
+    shared MCP database owner. A draft invoice write reaches
+    ``InvoiceRepository.create()`` and must verify the minimal ``invoices``
+    columns it writes before accepting a request."""
     from ..storage.migrations import run_migrations
 
-    async def run_draft_writer_migrations(pool: Any) -> None:
-        await run_migrations(pool, only=_DRAFT_WRITER_INVOICE_MIGRATIONS)
+    async def run_draft_writer_migrations(candidate: Any) -> None:
+        await run_migrations(candidate, only=_DRAFT_WRITER_INVOICE_MIGRATIONS)
 
-    async with _full._database_lifespan(
-        init_database_fn=init_database,
-        get_db_pool_fn=get_db_pool,
+    await _full._prepare_invoicing_database(
+        pool,
         run_migrations_fn=run_draft_writer_migrations,
         receivables_ready_fn=_require_draft_invoice_schema_ready,
-        close_database_fn=close_database,
-    ):
-        logger.info("Draft-writer invoicing MCP: DB pool initialized")
-        yield
+    )
+    logger.info("Draft-writer invoicing MCP: DB pool initialized")
+
+
+_lifespan = shared_database_lifespan(_prepare)
 
 
 mcp = FastMCP(
@@ -565,8 +565,15 @@ if __name__ == "__main__":
     if "--sse" in sys.argv:
         import uvicorn
 
+        from ._shared_database import run_http_with_shared_database
+
         host = os.environ.get("ATLAS_MCP_HOST", DEFAULT_MCP_HOST)
         port = int(os.environ.get("ATLAS_MCP_INVOICING_DRAFT_WRITER_PORT", DEFAULT_DRAFT_WRITER_PORT))
-        uvicorn.run(_streamable_http_app(), host=host, port=port)
+        run_http_with_shared_database(
+            uvicorn.Config(_streamable_http_app(), host=host, port=port),
+            _prepare,
+        )
     else:
-        mcp.run()
+        from ._shared_database import run_stdio_with_shared_database
+
+        run_stdio_with_shared_database(mcp, _prepare)

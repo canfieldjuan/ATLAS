@@ -31,7 +31,6 @@ import math
 import os
 import sys
 import uuid as _uuid
-from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Annotated, Any, Literal, Optional, Union
@@ -45,6 +44,8 @@ from pydantic import (
     TypeAdapter,
     ValidationError,
 )
+
+from ._shared_database import shared_database_lifespan
 
 logger = logging.getLogger("atlas.mcp.invoicing")
 
@@ -153,49 +154,42 @@ def _admit_line_items(value: Any) -> tuple[Optional[list[dict]], Optional[str]]:
     return [item.model_dump(exclude_unset=True) for item in items], None
 
 
-@asynccontextmanager
-async def _database_lifespan(
+async def _prepare_invoicing_database(
+    pool,
     *,
-    init_database_fn,
-    get_db_pool_fn,
     run_migrations_fn,
     receivables_ready_fn,
-    close_database_fn,
-):
-    """Prepare the standalone finance writer before exposing any tools."""
-    try:
-        await init_database_fn()
-        pool = get_db_pool_fn()
-        if not pool.is_initialized:
-            raise RuntimeError("Invoicing MCP requires an initialized database pool")
-        await run_migrations_fn(pool)
-        if not await receivables_ready_fn(pool):
-            raise RuntimeError(
-                "Invoicing MCP requires a complete receivables schema"
-            )
-        logger.info(
-            "Invoicing MCP: DB pool initialized, migrated, and schema-ready"
+) -> None:
+    """Prepare the standalone finance writer before exposing any tools.
+
+    Runs once per process through the shared MCP database owner
+    (``_shared_database``), never once per session, and never closes the pool.
+    """
+    if not pool.is_initialized:
+        raise RuntimeError("Invoicing MCP requires an initialized database pool")
+    await run_migrations_fn(pool)
+    if not await receivables_ready_fn(pool):
+        raise RuntimeError(
+            "Invoicing MCP requires a complete receivables schema"
         )
-        yield
-    finally:
-        await close_database_fn()
+    logger.info(
+        "Invoicing MCP: DB pool initialized, migrated, and schema-ready"
+    )
 
 
-@asynccontextmanager
-async def _lifespan(server):
-    """Initialize and migrate the DB before serving, then close on shutdown."""
+async def _prepare(pool) -> None:
+    """Run the full migration chain and the receivables readiness check."""
     from ..services.receivables import ReceivablesService
-    from ..storage.database import close_database, get_db_pool, init_database
     from ..storage.migrations import run_migrations
 
-    async with _database_lifespan(
-        init_database_fn=init_database,
-        get_db_pool_fn=get_db_pool,
+    await _prepare_invoicing_database(
+        pool,
         run_migrations_fn=run_migrations,
-        receivables_ready_fn=lambda pool: ReceivablesService(pool).is_ready(),
-        close_database_fn=close_database,
-    ):
-        yield
+        receivables_ready_fn=lambda candidate: ReceivablesService(candidate).is_ready(),
+    )
+
+
+_lifespan = shared_database_lifespan(_prepare)
 
 
 mcp = FastMCP(
@@ -1721,7 +1715,7 @@ if __name__ == "__main__":
         # Streamable HTTP transport (preferred by claude.ai connectors;
         # mcp.sse_app() is being deprecated). This write-capable surface
         # refuses to start without a non-placeholder bearer token.
-        import anyio
+        from ._shared_database import run_http_with_shared_database
         import uvicorn
         from mcp.server.transport_security import TransportSecuritySettings
 
@@ -1736,16 +1730,16 @@ if __name__ == "__main__":
         )
         secured_app = _streamable_http_app()
 
-        async def _serve():
-            config = uvicorn.Config(
+        run_http_with_shared_database(
+            uvicorn.Config(
                 secured_app,
                 host=settings.mcp.host,
                 port=settings.mcp.invoicing_port,
                 log_level="info",
-            )
-            server = uvicorn.Server(config)
-            await server.serve()
-
-        anyio.run(_serve)
+            ),
+            _prepare,
+        )
     else:
-        mcp.run(transport="stdio")
+        from ._shared_database import run_stdio_with_shared_database
+
+        run_stdio_with_shared_database(mcp, _prepare)

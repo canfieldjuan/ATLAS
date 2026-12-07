@@ -15,10 +15,10 @@ Run:
 import logging
 import os
 import sys
-from contextlib import asynccontextmanager
 from typing import Optional
 
 from mcp.server.fastmcp import FastMCP
+from ._shared_database import shared_database_lifespan
 
 from . import invoicing_server as _full
 from .invoicing_readonly_oauth import (
@@ -48,15 +48,7 @@ _PLACEHOLDER_HTTP_AUTH_TOKENS = {
 _oauth_provider: InvoicingReadonlyOAuthProvider | None = None
 
 
-@asynccontextmanager
-async def _lifespan(server):
-    """Initialize DB pool on startup, close on shutdown."""
-    from ..storage.database import close_database, init_database
-
-    await init_database()
-    logger.info("Read-only invoicing MCP: DB pool initialized")
-    yield
-    await close_database()
+_lifespan = shared_database_lifespan()
 
 
 mcp = FastMCP(
@@ -262,7 +254,7 @@ if __name__ == "__main__":
     if "--sse" in sys.argv:
         # Streamable HTTP transport for read tools only. It still requires
         # bearer auth because these tools expose customer financial data.
-        import anyio
+        from ._shared_database import run_http_with_shared_database
         import uvicorn
         from mcp.server.transport_security import TransportSecuritySettings
 
@@ -275,16 +267,15 @@ if __name__ == "__main__":
             enable_dns_rebinding_protection=False,
         )
 
-        async def _serve():
-            config = uvicorn.Config(
+        run_http_with_shared_database(
+            uvicorn.Config(
                 _streamable_http_app(),
                 host=host,
                 port=port,
                 log_level="info",
             )
-            server = uvicorn.Server(config)
-            await server.serve()
-
-        anyio.run(_serve)
+        )
     else:
-        mcp.run(transport="stdio")
+        from ._shared_database import run_stdio_with_shared_database
+
+        run_stdio_with_shared_database(mcp)
