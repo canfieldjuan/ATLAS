@@ -9,6 +9,7 @@ import pytest
 
 from atlas_brain.mcp.auth import BearerAuthMiddleware
 from atlas_brain.mcp import invoicing_draft_writer_server as draft_writer
+from atlas_brain.mcp import _shared_database as shared_database
 
 
 DRAFT_WRITER_TOOLS = {
@@ -321,8 +322,19 @@ async def test_draft_invoice_schema_ready_requires_runtime_dependencies():
     assert await draft_writer._draft_invoice_schema_ready(_Pool()) is True
 
 
+@pytest.fixture
+def fresh_shared_database_owner():
+    """A fresh process-level pool owner for one test, restored afterwards."""
+    previous = shared_database._OWNER
+    shared_database._OWNER = shared_database.SharedDatabaseOwner()
+    try:
+        yield shared_database._OWNER
+    finally:
+        shared_database._OWNER = previous
+
+
 @pytest.mark.asyncio
-async def test_draft_writer_lifespan_now_migrates_and_verifies_readiness(monkeypatch):
+async def test_draft_writer_lifespan_now_migrates_and_verifies_readiness(monkeypatch, fresh_shared_database_owner):
     """Before ATLAS #2448's startup-fence extension, this server's _lifespan
     did nothing but init_database() -- no migration run, no schema check --
     even though its create_draft_invoice/update_draft_invoice tools reach
@@ -363,19 +375,25 @@ async def test_draft_writer_lifespan_now_migrates_and_verifies_readiness(monkeyp
 
     async with draft_writer._lifespan(object()):
         events.append("serving")
+    async with draft_writer._lifespan(object()):
+        events.append("serving-again")
 
+    # Prepared once per process through the shared owner, with this server's
+    # narrower migration set; a session ending never closes the pool (the
+    # owner's runner closes it once at shutdown).
     assert events == [
+        "get-pool",
         "initialize",
         "get-pool",
         "migrate",
         "ready",
         "serving",
-        "close",
+        "serving-again",
     ]
 
 
 @pytest.mark.asyncio
-async def test_draft_writer_lifespan_blocks_on_incomplete_schema(monkeypatch):
+async def test_draft_writer_lifespan_blocks_on_incomplete_schema(monkeypatch, fresh_shared_database_owner):
     """Negative control: an incomplete draft invoice schema now aborts this
     server's startup instead of silently serving."""
     import atlas_brain.storage.database as database_mod
@@ -411,7 +429,9 @@ async def test_draft_writer_lifespan_blocks_on_incomplete_schema(monkeypatch):
         async with draft_writer._lifespan(object()):
             raise AssertionError("incomplete schema must not serve")
 
-    assert closed == [True]
+    # A session never closes the shared pool; the owner's HTTP or stdio runner
+    # closes it once when the process stops.
+    assert closed == []
 
 
 @pytest.mark.asyncio

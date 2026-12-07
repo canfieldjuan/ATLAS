@@ -1191,18 +1191,15 @@ def test_global_payment_event_key_lookup_has_a_followup_migration():
 
 
 @pytest.mark.asyncio
-async def test_standalone_mcp_applies_migrations_before_serving_and_closes():
+async def test_standalone_mcp_prepares_migrations_then_readiness():
+    """The write server's once-per-process preparation (run by the shared MCP
+    database owner, never per session) migrates, then checks readiness. It
+    never closes the pool: the owner's runner closes it once at shutdown
+    (tests/test_mcp_shared_database.py)."""
     from atlas_brain.mcp import invoicing_server
 
     events = []
     pool = SimpleNamespace(is_initialized=True)
-
-    async def initialize():
-        events.append("initialize")
-
-    def get_pool():
-        events.append("get-pool")
-        return pool
 
     async def migrate(candidate):
         assert candidate is pool
@@ -1213,37 +1210,39 @@ async def test_standalone_mcp_applies_migrations_before_serving_and_closes():
         events.append("ready")
         return True
 
-    async def close():
-        events.append("close")
-
-    async with invoicing_server._database_lifespan(
-        init_database_fn=initialize,
-        get_db_pool_fn=get_pool,
+    await invoicing_server._prepare_invoicing_database(
+        pool,
         run_migrations_fn=migrate,
         receivables_ready_fn=ready,
-        close_database_fn=close,
-    ):
-        events.append("serving")
+    )
 
-    assert events == [
-        "initialize",
-        "get-pool",
-        "migrate",
-        "ready",
-        "serving",
-        "close",
-    ]
+    assert events == ["migrate", "ready"]
 
 
 @pytest.mark.asyncio
-async def test_standalone_mcp_migration_failure_aborts_startup_and_closes():
+async def test_standalone_mcp_requires_an_initialized_pool():
+    from atlas_brain.mcp import invoicing_server
+
+    async def migrate(_candidate):
+        raise AssertionError("migrations must not run without a pool")
+
+    async def ready(_candidate):
+        raise AssertionError("readiness must not run without a pool")
+
+    with pytest.raises(RuntimeError, match="initialized database pool"):
+        await invoicing_server._prepare_invoicing_database(
+            SimpleNamespace(is_initialized=False),
+            run_migrations_fn=migrate,
+            receivables_ready_fn=ready,
+        )
+
+
+@pytest.mark.asyncio
+async def test_standalone_mcp_migration_failure_aborts_startup():
     from atlas_brain.mcp import invoicing_server
 
     events = []
     pool = SimpleNamespace(is_initialized=True)
-
-    async def initialize():
-        events.append("initialize")
 
     async def migrate(candidate):
         assert candidate is pool
@@ -1253,31 +1252,22 @@ async def test_standalone_mcp_migration_failure_aborts_startup_and_closes():
     async def ready(_candidate):
         raise AssertionError("readiness must not run after migration failure")
 
-    async def close():
-        events.append("close")
-
     with pytest.raises(RuntimeError, match="migration failed"):
-        async with invoicing_server._database_lifespan(
-            init_database_fn=initialize,
-            get_db_pool_fn=lambda: pool,
+        await invoicing_server._prepare_invoicing_database(
+            pool,
             run_migrations_fn=migrate,
             receivables_ready_fn=ready,
-            close_database_fn=close,
-        ):
-            events.append("serving")
+        )
 
-    assert events == ["initialize", "migrate", "close"]
+    assert events == ["migrate"]
 
 
 @pytest.mark.asyncio
-async def test_standalone_mcp_incomplete_schema_aborts_startup_and_closes():
+async def test_standalone_mcp_incomplete_schema_aborts_startup():
     from atlas_brain.mcp import invoicing_server
 
     events = []
     pool = SimpleNamespace(is_initialized=True)
-
-    async def initialize():
-        events.append("initialize")
 
     async def migrate(candidate):
         assert candidate is pool
@@ -1288,20 +1278,14 @@ async def test_standalone_mcp_incomplete_schema_aborts_startup_and_closes():
         events.append("ready")
         return False
 
-    async def close():
-        events.append("close")
-
     with pytest.raises(RuntimeError, match="complete receivables schema"):
-        async with invoicing_server._database_lifespan(
-            init_database_fn=initialize,
-            get_db_pool_fn=lambda: pool,
+        await invoicing_server._prepare_invoicing_database(
+            pool,
             run_migrations_fn=migrate,
             receivables_ready_fn=ready,
-            close_database_fn=close,
-        ):
-            events.append("serving")
+        )
 
-    assert events == ["initialize", "migrate", "ready", "close"]
+    assert events == ["migrate", "ready"]
 
 
 def _workflow_event_paths(workflow: str, event_name: str) -> tuple[str, ...]:
