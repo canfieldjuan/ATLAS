@@ -38,6 +38,7 @@ retry inserts a duplicate.
 
 Ownership lane: invoicing/mcp-retry-safety
 Slice phase: Production hardening
+Max files: 1
 
 Contract only, no runtime change. Slice B2 (#2573) implements it.
 
@@ -160,5 +161,5 @@ Parked hardening: none.
 
 | File | LOC |
 |---|---:|
-| `plans/PR-MCP-Retry-Safety-Contract.md` | 164 |
-| **Total** | **164** |
+| `plans/PR-MCP-Retry-Safety-Contract.md` | 165 |
+| **Total** | **165** |
