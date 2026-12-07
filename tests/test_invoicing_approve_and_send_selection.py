@@ -298,3 +298,51 @@ async def test_a_note_outside_the_schema_is_rejected_at_the_boundary(ledger):
             "approve_and_send", {"invoice_ids": [number], "dry_run": False, "note": ["not", "a", "string"]}
         )
     assert ledger["provider"].sent == []
+
+
+class _MarkSentOutage:
+    """The real repository, except that marking an invoice sent loses its connection."""
+
+    def __init__(self, real):
+        self._real = real
+
+    async def update_status(self, *args, **kwargs):
+        raise ConnectionResetError("connection lost while marking the invoice sent")
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+async def test_approve_and_send_status_failure_after_send_is_not_retryable(ledger):
+    """Contract E4, criterion 20: the email went out, so a repeat would send it again."""
+    from atlas_brain.storage.repositories import invoice as invoice_repo_mod
+
+    first = ledger["invoices"][0]
+    saved = invoice_repo_mod._invoice_repo
+    invoice_repo_mod._invoice_repo = _MarkSentOutage(ledger["repo"])
+    try:
+        result = await _call({"invoice_ids": [first["invoice_number"]]})
+    finally:
+        invoice_repo_mod._invoice_repo = saved
+
+    assert len(ledger["provider"].sent) == 1
+    (detail,) = [d for d in result["details"] if d.get("status") == "sent_unrecorded"]
+    assert detail["invoice"] == first["invoice_number"]
+    assert detail["email_sent"] is True and detail["retryable"] is False
+    assert "Do not send it again" in detail["error"]
+    assert (await ledger["repo"].get_by_id(first["id"]))["status"] == "draft"
+
+
+async def test_approve_and_send_failure_before_send_keeps_retry_safe_error(ledger):
+    first = ledger["invoices"][0]
+
+    async def refuse(**_):
+        raise ConnectionRefusedError("mail server unreachable")
+
+    ledger["provider"].send = refuse
+    result = await _call({"invoice_ids": [first["invoice_number"]]})
+
+    assert [d for d in result["details"] if d.get("status") == "sent_unrecorded"] == []
+    assert result["errors"] == [{"invoice": first["invoice_number"], "error": "mail server unreachable"}]
+    assert (await ledger["repo"].get_by_id(first["id"]))["status"] == "draft"
+
