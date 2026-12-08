@@ -88,7 +88,7 @@ Max files: 6
 - Affected surfaces: the two doc audits.
 - Risk areas: an audit that passes while the docs drift from the published
   tools.
-- Reviewer rules triggered: R1, R2, R10 (audit scripts).
+- Reviewer rules triggered: R1, R2, R10 (audit scripts), R13 (the Codex finding names a class).
 
 ### Deployed-config probing
 
