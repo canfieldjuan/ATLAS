@@ -708,6 +708,7 @@ def test_annotate_draft_clean_invoice_is_send_safe():
         "issue_date": date(2026, 5, 1),
         "due_date": date(2026, 6, 1),
         "metadata": {},
+        "is_test": False,
     }
     out = _annotate_draft(inv)
     assert out["blockers"] == []
@@ -732,6 +733,7 @@ def test_annotate_draft_needs_hours_blocks_send():
         "contact_id": uuid4(),
         "total_amount": 0.0,
         "metadata": {"needs_hours": True},
+        "is_test": False,
     }
     out = _annotate_draft(inv)
     assert _BLOCKER_NEEDS_HOURS in out["blockers"]
@@ -751,6 +753,7 @@ def test_annotate_draft_no_email_blocks_send():
         "contact_id": uuid4(),
         "total_amount": 100.0,
         "metadata": {},
+        "is_test": False,
     }
     out = _annotate_draft(inv)
     assert _BLOCKER_NO_EMAIL in out["blockers"]
@@ -769,6 +772,7 @@ def test_annotate_draft_subtotal_zero_warning_only_when_no_needs_hours():
         "contact_id": uuid4(),
         "total_amount": 0.0,
         "metadata": {},
+        "is_test": False,
     }
     out = _annotate_draft(inv)
     assert _WARNING_SUBTOTAL_ZERO in out["warnings"]
@@ -788,6 +792,7 @@ def test_annotate_draft_no_contact_id_warning():
         "contact_id": None,
         "total_amount": 50.0,
         "metadata": {},
+        "is_test": False,
     }
     out = _annotate_draft(inv)
     assert _WARNING_NO_CONTACT in out["warnings"]
@@ -809,6 +814,7 @@ async def test_list_pending_drafts_summary_and_filter(monkeypatch):
             "contact_id": uuid4(),
             "total_amount": 200.0,
             "metadata": {},
+            "is_test": False,
         },
         {
             "id": uuid4(),
@@ -818,6 +824,7 @@ async def test_list_pending_drafts_summary_and_filter(monkeypatch):
             "contact_id": uuid4(),
             "total_amount": 0.0,
             "metadata": {"needs_hours": True},
+            "is_test": False,
         },
         {
             "id": uuid4(),
@@ -827,12 +834,12 @@ async def test_list_pending_drafts_summary_and_filter(monkeypatch):
             "contact_id": uuid4(),
             "total_amount": 75.0,
             "metadata": {},
+            "is_test": False,
         },
     ]
 
     class FakeRepo:
-        async def search(self, **kwargs):
-            assert kwargs.get("status") == "draft"
+        async def list_draft_invoices(self, **kwargs):
             return fixture_drafts
 
     monkeypatch.setattr(

@@ -79,22 +79,7 @@ async def _oauth_approve(request):
 mcp.add_tool(_full.get_invoice)
 mcp.add_tool(_full.list_invoices)
 mcp.add_tool(_full.search_invoices)
-
-
-@mcp.tool()
-async def list_pending_drafts(
-    contact_id: Optional[str] = None,
-    business_context_id: Optional[str] = None,
-    only_blocked: bool = False,
-    limit: int = 100,
-) -> str:
-    """List draft invoices annotated with send blockers and warnings."""
-    return await _full.list_pending_drafts(
-        contact_id=contact_id,
-        business_context_id=business_context_id,
-        only_blocked=only_blocked,
-        limit=limit,
-    )
+mcp.add_tool(_full.list_pending_drafts)
 
 
 @mcp.tool()

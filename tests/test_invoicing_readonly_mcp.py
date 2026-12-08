@@ -43,7 +43,7 @@ def test_invoicing_readonly_mcp_exposes_exact_read_tool_surface():
 def test_invoicing_readonly_mcp_publishes_full_server_invoice_read_tools():
     """Contract D1: the shared invoice read tools are the write server's own
     functions, so the two servers publish one signature and one description."""
-    for name in ("get_invoice", "list_invoices", "search_invoices"):
+    for name in ("get_invoice", "list_invoices", "search_invoices", "list_pending_drafts"):
         assert readonly.mcp._tool_manager.get_tool(name).fn is getattr(readonly._full, name)
 
 
