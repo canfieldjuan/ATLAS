@@ -1770,72 +1770,94 @@ class InvoiceRepository:
         except Exception as e:
             raise DatabaseOperationError("get payments", e)
 
-    async def get_customer_balance(self, contact_id: UUID) -> dict:
-        """Get aggregate balance for a customer."""
+    async def get_customer_balance(self, contact_id: UUID, *, as_of: Optional[date] = None) -> dict:
+        """One customer's balance, on the derived-facts owner (contract S6).
+
+        ``outstanding_balance`` is the sum of ``amount_owed``, the same figure
+        the receivables summary reports for this customer. Test fixtures are
+        in none of the aggregates.
+        """
+        as_of = as_of or date.today()
         pool = self._get_pool()
         if not pool.is_initialized:
             raise DatabaseUnavailableError("get customer balance")
 
         try:
             row = await pool.fetchrow(
-                """
+                f"""
                 SELECT
-                    COALESCE(SUM(total_amount), 0) AS total_invoiced,
-                    COALESCE(SUM(amount_paid), 0) AS total_paid,
-                    COALESCE(SUM(total_amount - amount_paid), 0) AS outstanding_balance
-                FROM invoices
-                WHERE contact_id = $1
-                  AND status NOT IN ('void', 'draft')
+                    COALESCE(SUM(i.total_amount) FILTER (
+                        WHERE i.status NOT IN ('void', 'draft')), 0) AS total_invoiced,
+                    COALESCE(SUM(i.amount_paid) FILTER (
+                        WHERE i.status NOT IN ('void', 'draft')), 0) AS total_paid,
+                    COALESCE(SUM(facts_owed.amount_owed), 0) AS outstanding_balance,
+                    COALESCE(SUM(facts_owed.amount_owed) FILTER (
+                        WHERE facts_age.days_past_due > 0), 0) AS amount_overdue,
+                    count(*) FILTER (WHERE facts_owed.amount_owed > 0) AS open_invoice_count,
+                    COALESCE(MAX(facts_age.days_past_due), 0) AS max_days_past_due
+                FROM invoices i {_derived_facts_sql()}
+                WHERE i.contact_id = $2 AND NOT facts_state.is_test
                 """,
+                as_of,
                 contact_id,
             )
             return {
+                "as_of": as_of.isoformat(),
                 "contact_id": str(contact_id),
-                "total_invoiced": float(row["total_invoiced"]) if row else 0,
-                "total_paid": float(row["total_paid"]) if row else 0,
-                "outstanding_balance": float(row["outstanding_balance"]) if row else 0,
+                "total_invoiced": _money(row["total_invoiced"]),
+                "total_paid": _money(row["total_paid"]),
+                "outstanding_balance": _money(row["outstanding_balance"]),
+                "amount_overdue": _money(row["amount_overdue"]),
+                "open_invoice_count": row["open_invoice_count"],
+                "max_days_past_due": row["max_days_past_due"],
             }
         except DatabaseUnavailableError:
             raise
         except Exception as e:
             raise DatabaseOperationError("get customer balance", e)
 
-    async def get_payment_behavior(self, contact_id: UUID) -> dict:
-        """Analyze payment behavior: on-time rate, avg days to pay."""
+    async def get_payment_behavior(self, contact_id: UUID, *, as_of: Optional[date] = None) -> dict:
+        """Analyze payment behavior: on-time rate, avg days to pay.
+
+        ``outstanding_balance`` is the sum of ``amount_owed`` from the
+        derived-facts owner (contract S6); test fixtures are left out.
+        """
+        as_of = as_of or date.today()
         pool = self._get_pool()
         if not pool.is_initialized:
             raise DatabaseUnavailableError("get payment behavior")
 
         try:
             row = await pool.fetchrow(
-                """
+                f"""
                 WITH invoice_stats AS (
                     SELECT
                         i.id,
                         i.due_date,
                         i.status,
-                        i.total_amount,
-                        i.amount_paid,
+                        facts_owed.amount_owed,
                         MIN(p.payment_date) FILTER (
                             WHERE p.payment_id IS NULL
                                OR cp.status IN ('legacy', 'received', 'deposited', 'cleared')
                         ) AS first_payment_date
-                    FROM invoices i
+                    FROM invoices i {_derived_facts_sql()}
                     LEFT JOIN invoice_payments p
                       ON p.invoice_id = i.id AND p.reversed_at IS NULL
                     LEFT JOIN customer_payments cp ON cp.id = p.payment_id
-                    WHERE i.contact_id = $1
+                    WHERE i.contact_id = $2
                       AND i.status NOT IN ('void', 'draft')
-                    GROUP BY i.id
+                      AND NOT facts_state.is_test
+                    GROUP BY i.id, facts_owed.amount_owed
                 )
                 SELECT
                     COUNT(*) AS total_invoices,
                     COUNT(*) FILTER (WHERE status = 'paid' AND first_payment_date <= due_date) AS paid_on_time,
                     COUNT(*) FILTER (WHERE status = 'paid' AND first_payment_date > due_date) AS paid_late,
                     COALESCE(AVG(first_payment_date - due_date) FILTER (WHERE first_payment_date IS NOT NULL), 0) AS avg_days_to_pay,
-                    COALESCE(SUM(total_amount - amount_paid) FILTER (WHERE status IN ('sent', 'partial', 'overdue')), 0) AS outstanding_balance
+                    COALESCE(SUM(amount_owed), 0) AS outstanding_balance
                 FROM invoice_stats
                 """,
+                as_of,
                 contact_id,
             )
             return {
@@ -1844,7 +1866,7 @@ class InvoiceRepository:
                 "paid_on_time": row["paid_on_time"] if row else 0,
                 "paid_late": row["paid_late"] if row else 0,
                 "avg_days_to_pay": float(row["avg_days_to_pay"]) if row else 0,
-                "outstanding_balance": float(row["outstanding_balance"]) if row else 0,
+                "outstanding_balance": _money(row["outstanding_balance"]) if row else 0,
             }
         except DatabaseUnavailableError:
             raise

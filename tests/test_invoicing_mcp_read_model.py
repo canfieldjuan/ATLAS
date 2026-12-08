@@ -56,10 +56,20 @@ class _Ledger:
         self.admin = admin
         self.schema = schema
 
-    async def contact(self) -> UUID:
+    async def contact(self, *, name: str | None = None, email: str | None = None,
+                      phone: str | None = None) -> UUID:
         contact_id = uuid4()
-        await self.pool.execute("INSERT INTO contacts (id) VALUES ($1)", contact_id)
+        await self.pool.execute(
+            "INSERT INTO contacts (id, full_name, email, phone) VALUES ($1, $2, $3, $4)",
+            contact_id, name, email, phone,
+        )
         return contact_id
+
+    async def written(self) -> tuple[int, int]:
+        return (
+            await self.pool.fetchval("SELECT count(*) FROM invoices"),
+            await self.pool.fetchval("SELECT count(*) FROM customer_services"),
+        )
 
     async def invoice(
         self,
@@ -116,7 +126,7 @@ async def ledger():
         await admin.execute(
             """
             CREATE TABLE contacts (
-                id UUID PRIMARY KEY, email TEXT, phone TEXT,
+                id UUID PRIMARY KEY, full_name TEXT, email TEXT, phone TEXT,
                 status TEXT NOT NULL DEFAULT 'active', business_context_id TEXT,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
             )
@@ -125,6 +135,7 @@ async def ledger():
         for name in (
             "045_invoices.sql",
             "047_invoice_extra_fields.sql",
+            "048_customer_services.sql",
             "344_receivables_payments.sql",
             "345_receivables_event_key_lookup.sql",
             "368_receivables_payment_check_metadata.sql",
@@ -894,6 +905,195 @@ async def test_summary_refuses_a_foreign_cursor(ledger):
                 await server.mcp.call_tool("receivables_summary", {"limit": limit})
     direct = json.loads(await invoicing_server.receivables_summary(limit=0))
     assert direct["error_code"] == "invalid_argument"
+
+
+# --- slice 2, part B: balances agree, and customer lookup never guesses ------------
+
+
+@pytest.mark.integration
+async def test_balances_agree_across_tools(ledger):
+    """Criterion 8 (S6): one customer's balance is the same figure everywhere."""
+    expected = await _seed_summary_ledger(ledger)
+    with_contact = [row for row in expected["customers"] if row["contact_id"]]
+    assert len(with_contact) == 4
+    for server in (invoicing_server, invoicing_readonly_server):
+        summary = await _call(server, "receivables_summary", {})
+        by_contact = {row["contact_id"]: row for row in summary["customers"]}
+        for row in with_contact:
+            contact_id = row["contact_id"]
+            answer = await _call(server, "customer_balance", {"contact_id": contact_id})
+            balance = answer["balance"]
+            history = await _call(server, "payment_history", {"contact_id": contact_id})
+            pages = await _walk(server, "search_invoices", {"contact_id": contact_id, "status": "open"})
+            listed = sum(
+                Decimal(str(invoice["amount_owed"])) for page in pages for invoice in page["invoices"]
+            )
+            assert (
+                balance["outstanding_balance"]
+                == history["behavior"]["outstanding_balance"]
+                == by_contact[contact_id]["amount_owed"]
+                == row["amount_owed"]
+                == float(listed)
+            ), contact_id
+            assert answer["as_of"] == expected["as_of"]
+            assert balance["amount_overdue"] == row["amount_overdue"]
+            assert balance["open_invoice_count"] == row["open_invoice_count"]
+            assert balance["max_days_past_due"] == row["max_days_past_due"]
+            # The existing fields keep their names.
+            assert {"contact_id", "total_invoiced", "total_paid"} <= set(balance)
+
+
+@pytest.mark.integration
+async def test_balance_aggregates_leave_out_test_fixtures(ledger):
+    contact = await ledger.contact()
+    await ledger.invoice(total="100.00", paid="25.00", status="partial", contact_id=contact,
+                         due=date.today() + timedelta(days=30))
+    await ledger.invoice(total="70.00", paid="70.00", status="paid", contact_id=contact)
+    # Overpaid but still open: its credit is not subtracted from what is owed.
+    await ledger.invoice(total="50.00", paid="80.00", status="sent", contact_id=contact)
+    await ledger.invoice(total="900.00", status="overdue", contact_id=contact, source="test",
+                         due=date.today() - timedelta(days=50))
+    await ledger.invoice(total="800.00", status="void", contact_id=contact)
+    await ledger.invoice(total="700.00", status="draft", contact_id=contact)
+
+    balance = (await _call(invoicing_server, "customer_balance", {"contact_id": str(contact)}))["balance"]
+    assert balance == {
+        "contact_id": str(contact), "total_invoiced": 220.0, "total_paid": 175.0,
+        "outstanding_balance": 75.0, "amount_overdue": 0.0, "open_invoice_count": 1,
+        "max_days_past_due": 0,
+    }
+    behavior = (await _call(invoicing_server, "payment_history", {"contact_id": str(contact)}))["behavior"]
+    assert behavior["total_invoices"] == 3 and behavior["outstanding_balance"] == 75.0
+
+    nobody = await ledger.contact()
+    empty = (await _call(invoicing_server, "customer_balance", {"contact_id": str(nobody)}))["balance"]
+    assert empty["outstanding_balance"] == 0 and empty["open_invoice_count"] == 0
+    assert empty["max_days_past_due"] == 0
+
+
+_INVOICE_LINES = [{"description": "Cleaning", "quantity": 1, "unit_price": 100}]
+
+
+def _lookup_calls(identifier: dict) -> dict:
+    """Each customer-resolving tool, called with one identifier."""
+    create_identifier = {
+        {"email": "customer_email", "phone": "customer_phone"}.get(key, key): value
+        for key, value in identifier.items()
+    }
+    return {
+        "customer_balance": identifier,
+        "payment_history": identifier,
+        "create_invoice": {"customer_name": "Probe", "line_items": _INVOICE_LINES, **create_identifier},
+        "create_service": {"service_name": "Weekly", "rate": 50.0, "calendar_keyword": "probe", **identifier},
+    }
+
+
+def test_customer_resolving_tools_are_the_four_the_contract_names():
+    """Closure: the callers of _resolve_contact_id, derived from the source."""
+    tree = ast.parse((ROOT / "atlas_brain/mcp/invoicing_server.py").read_text(encoding="utf-8"))
+    callers = {
+        function.name
+        for function in ast.walk(tree)
+        if isinstance(function, ast.AsyncFunctionDef)
+        for node in ast.walk(function)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        and node.func.id == "_resolve_contact_id"
+    }
+    assert callers == set(_lookup_calls({}))
+    # No tool looks a customer up by phone or email any other way.
+    direct = [
+        node.lineno for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute) and node.attr == "search_contacts"
+    ]
+    assert len(direct) == 1
+
+
+@pytest.mark.integration
+async def test_ambiguous_customer_is_refused(ledger):
+    """Criterion 10 (C1)."""
+    first = await ledger.contact(name="Shared One", email="shared@example.test", phone="6185550101")
+    second = await ledger.contact(name="Shared Two", email="Shared@Example.test", phone="6185550102")
+    only = await ledger.contact(name="Only One", email="only@example.test", phone="6185550199")
+    await ledger.invoice(contact_id=only, total="60.00")
+    before = await ledger.written()
+
+    for tool, arguments in _lookup_calls({"email": "shared@example.test"}).items():
+        answer = await _call(invoicing_server, tool, arguments)
+        assert answer["found"] is False and answer["error_code"] == "ambiguous_customer", tool
+        assert answer["retryable"] is False and answer["candidates_truncated"] is False
+        assert answer["error"] == "More than one customer matches; call again with contact_id."
+        assert sorted(answer["candidates"], key=lambda c: c["name"]) == [
+            {"contact_id": str(first), "name": "Shared One",
+             "email": "shared@example.test", "phone": "6185550101"},
+            {"contact_id": str(second), "name": "Shared Two",
+             "email": "Shared@Example.test", "phone": "6185550102"},
+        ]
+    assert await ledger.written() == before, "an ambiguous customer writes nothing"
+    for tool in ("customer_balance", "payment_history"):
+        answer = await _call(invoicing_readonly_server, tool, {"email": "shared@example.test"})
+        assert answer["error_code"] == "ambiguous_customer"
+
+    # One match resolves, by email and by phone, and the chosen contact_id works.
+    assert (await _call(invoicing_server, "customer_balance", {"email": "ONLY@example.test"}))[
+        "balance"]["outstanding_balance"] == 60.0
+    assert (await _call(invoicing_server, "customer_balance", {"phone": "618-555-0199"}))[
+        "balance"]["contact_id"] == str(only)
+    chosen = await _call(invoicing_server, "customer_balance", {"contact_id": str(second)})
+    assert chosen["found"] is True and chosen["balance"]["contact_id"] == str(second)
+    created = await _call(invoicing_server, "create_invoice", {
+        "customer_name": "Probe", "line_items": _INVOICE_LINES, "customer_email": "only@example.test",
+    })
+    assert created["success"] is True and created["invoice"]["contact_id"] == str(only)
+
+    # More matches than are listed says so.
+    for n in range(11):
+        await ledger.contact(name=f"Crowd {n:02d}", email="crowd@example.test")
+    crowd = await _call(invoicing_server, "customer_balance", {"email": "crowd@example.test"})
+    assert len(crowd["candidates"]) == 10 and crowd["candidates_truncated"] is True
+
+
+@pytest.mark.integration
+async def test_unknown_contact_id_is_not_found(ledger):
+    """Criterion 11 (C2)."""
+    known = await ledger.contact(name="Known", email="known@example.test")
+    before = await ledger.written()
+    for contact_id in (str(uuid4()), "not-a-uuid"):
+        # A phone or email beside the contact_id never replaces it.
+        for extra in ({}, {"email": "known@example.test"}):
+            for tool, arguments in _lookup_calls({"contact_id": contact_id, **extra}).items():
+                answer = await _call(invoicing_server, tool, arguments)
+                assert answer["error_code"] == "customer_not_found", (tool, contact_id, extra)
+                assert answer.get("found", False) is False and answer.get("success", False) is False
+                assert "balance" not in answer and "behavior" not in answer
+    assert await ledger.written() == before, "an unknown contact_id writes nothing"
+
+    for tool in ("customer_balance", "payment_history"):
+        for server in (invoicing_server, invoicing_readonly_server):
+            nothing = await _call(server, tool, {})
+            assert nothing["error_code"] == "invalid_argument" and nothing["retryable"] is False
+        missing = await _call(invoicing_server, tool, {"email": "nobody@example.test"})
+        assert missing == {"found": False, "error": "Customer not found", "error_code": "customer_not_found"}
+        found = await _call(invoicing_server, tool, {"contact_id": str(known).upper()})
+        assert found["found"] is True
+
+    # A phone or email that matches nobody still creates the invoice without a
+    # contact (unchanged), and a known contact_id creates it with one.
+    loose = await _call(invoicing_server, "create_invoice", {
+        "customer_name": "Probe", "line_items": _INVOICE_LINES, "customer_email": "nobody@example.test",
+    })
+    assert loose["success"] is True and loose["invoice"]["contact_id"] is None
+    bound = await _call(invoicing_server, "create_invoice", {
+        "customer_name": "Probe", "line_items": _INVOICE_LINES, "contact_id": str(known),
+    })
+    assert bound["success"] is True and bound["invoice"]["contact_id"] == str(known)
+    service = await _call(invoicing_server, "create_service", {
+        "service_name": "Weekly", "rate": 50.0, "calendar_keyword": "probe", "contact_id": str(known),
+    })
+    assert service["success"] is True
+    refused = await _call(invoicing_server, "create_service", {
+        "service_name": "Weekly", "rate": 50.0, "calendar_keyword": "probe",
+    })
+    assert refused["success"] is False and refused["error_code"] == "customer_not_found"
 
 
 # --- guard class closure: argument and cursor admission ----------------------------
