@@ -118,10 +118,10 @@ N/A: tooling only. No runtime or config change.
 
 | File | LOC |
 |---|---:|
-| `plans/PR-MCP-Doc-Audits-Add-Tool.md` | 120 |
+| `plans/PR-MCP-Doc-Audits-Add-Tool.md` | 127 |
 | `scripts/_mcp_tool_registrations.py` | 55 |
 | `scripts/audit_claude_md_claims.py` | 18 |
 | `scripts/audit_mcp_tool_names_match_docs.py` | 21 |
 | `tests/test_audit_claude_md_claims.py` | 54 |
 | `tests/test_pre_push_audit.py` | 1 |
-| **Total** | **269** |
+| **Total** | **276** |
