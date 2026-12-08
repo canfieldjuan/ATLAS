@@ -7,7 +7,7 @@ Slice 1, part 3 of 3, of the accepted contract
 operator on 2026-12-07):
 - part 1 (`plans/PR-Invoicing-MCP-Derived-Facts.md`) gave the derived facts
   one owner;
-- part 2 (`plans/PR-Invoicing-MCP-Paged-Lists.md`) paged the invoice lists
+- part 2 (`plans/PR-Invoicing-MCP-Paged-Invoice-Lists.md`) paged the invoice lists
   on it;
 - this part does the same for `list_pending_drafts`.
 
@@ -200,9 +200,9 @@ pick this up on an operator-approved cutover and restart.
 | `atlas_brain/mcp/invoicing_readonly_server.py` | 17 |
 | `atlas_brain/mcp/invoicing_server.py` | 60 |
 | `atlas_brain/storage/repositories/invoice.py` | 46 |
-| `plans/PR-Invoicing-MCP-Pending-Drafts.md` | 170 |
+| `plans/PR-Invoicing-MCP-Pending-Drafts.md` | 208 |
 | `tests/test_invoicing_draft_writer_mcp.py` | 6 |
-| `tests/test_invoicing_mcp_read_model.py` | 55 |
+| `tests/test_invoicing_mcp_read_model.py` | 87 |
 | `tests/test_invoicing_readonly_mcp.py` | 2 |
 | `tests/test_monthly_invoice_generation.py` | 11 |
-| **Total** | **392** |
+| **Total** | **462** |
