@@ -329,10 +329,19 @@ def _found_invoice():
     return {"id": uuid4(), "invoice_number": "OUTAGE-PROBE", "contact_id": None, "status": "sent"}
 
 
+class _KnownContactCRM:
+    """The customer lookup succeeds, so the outage under test is the write's."""
+
+    async def get_contact(self, contact_id, **kwargs):
+        return {"id": contact_id}
+
+
 async def test_unsafe_writes_report_outcome_unknown(dead_pool):
     from atlas_brain.storage.repositories import customer_service as service_repo_mod
 
     contact = str(uuid4())
+    # The contact_id is checked to exist before a write begins (contract C2).
+    _crm_providers()._crm_provider = _KnownContactCRM()
     _invoice_repos()._invoice_repo = _OutageOn("create")
     created = await _call(
         invoicing_server,

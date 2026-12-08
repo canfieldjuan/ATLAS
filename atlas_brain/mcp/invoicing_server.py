@@ -351,12 +351,34 @@ def _tool_failure_json(
     )
 
 
+_MAX_CUSTOMER_CANDIDATES = 10
+
+
 @dataclass(frozen=True)
 class _ContactResolution:
-    """Contract E2: a lookup that found the contact, found none, or could not run."""
+    """Contract E2, C1 and C2: every way a customer lookup can end.
 
-    status: Literal["resolved", "not_found", "unavailable"]
+    ``resolved`` names exactly one existing contact. ``ambiguous`` carries the
+    candidates a phone or email matched. ``not_found`` means the lookup
+    completed and matched nothing; ``unknown_contact_id`` says the caller
+    named a contact_id that names no contact. ``no_identifier`` means there
+    was nothing to look up. ``unavailable`` means the lookup could not run.
+    """
+
+    status: Literal["resolved", "ambiguous", "not_found", "no_identifier", "unavailable"]
     contact_id: Optional[str] = None
+    unknown_contact_id: bool = False
+    candidates: tuple[dict[str, Any], ...] = ()
+    candidates_truncated: bool = False
+
+
+def _customer_candidate(contact: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "contact_id": str(contact.get("id")),
+        "name": contact.get("full_name"),
+        "email": contact.get("email"),
+        "phone": contact.get("phone"),
+    }
 
 
 async def _resolve_contact_id(
@@ -364,30 +386,77 @@ async def _resolve_contact_id(
     phone: Optional[str] = None,
     email: Optional[str] = None,
 ) -> _ContactResolution:
-    """Resolve a contact_id from phone or email if not provided directly.
+    """The one customer lookup of the invoicing tools; it never guesses.
 
-    ``not_found`` means the CRM lookup completed and matched nothing. An
+    A ``contact_id`` must name an existing contact (C2); it is never replaced
+    by a phone or email match. A phone, then an email, resolves only when it
+    matches exactly one contact; more than one is ``ambiguous`` (C1). An
     unavailable database is ``unavailable``. Any other failure propagates to
     the tool, which reports it as an internal error, never as "not found".
     """
-    if contact_id and _is_uuid(contact_id):
-        return _ContactResolution("resolved", contact_id)
     crm = _crm()
     try:
-        if phone:
-            results = await crm.search_contacts(phone=phone, limit=1)
-            if results:
+        if contact_id:
+            if _is_uuid(contact_id):
+                canonical = str(_uuid.UUID(contact_id))
+                if await crm.get_contact(canonical) is not None:
+                    return _ContactResolution("resolved", canonical)
+            return _ContactResolution("not_found", unknown_contact_id=True)
+        if not phone and not email:
+            return _ContactResolution("no_identifier")
+        for criteria in ({"phone": phone}, {"email": email}):
+            if not next(iter(criteria.values())):
+                continue
+            # One more than is listed, so a longer match list is reported as cut.
+            results = await crm.search_contacts(**criteria, limit=_MAX_CUSTOMER_CANDIDATES + 1)
+            if len(results) == 1:
                 return _ContactResolution("resolved", str(results[0].get("id")))
-        if email:
-            results = await crm.search_contacts(email=email, limit=1)
             if results:
-                return _ContactResolution("resolved", str(results[0].get("id")))
+                return _ContactResolution(
+                    "ambiguous",
+                    candidates=tuple(
+                        _customer_candidate(contact)
+                        for contact in results[:_MAX_CUSTOMER_CANDIDATES]
+                    ),
+                    candidates_truncated=len(results) > _MAX_CUSTOMER_CANDIDATES,
+                )
     except Exception as exc:
         if not is_database_unavailable_error(exc):
             raise
         logger.warning("Contact resolution failed: invoicing database unavailable (%s)", type(exc).__name__)
         return _ContactResolution("unavailable")
     return _ContactResolution("not_found")
+
+
+def _ambiguous_customer_json(resolution: _ContactResolution, **fields: Any) -> str:
+    """Contract C1: more than one customer matched; the caller must choose."""
+    return json.dumps(
+        {
+            **fields,
+            "found": False,
+            "error_code": "ambiguous_customer",
+            "retryable": False,
+            "candidates": list(resolution.candidates),
+            "candidates_truncated": resolution.candidates_truncated,
+            "error": "More than one customer matches; call again with contact_id.",
+        },
+        default=str,
+    )
+
+
+def _customer_lookup_refusal(resolution: _ContactResolution) -> Optional[str]:
+    """What a read tool answers when the lookup did not name one customer."""
+    if resolution.status == "unavailable":
+        return _database_unavailable_json()
+    if resolution.status == "ambiguous":
+        return _ambiguous_customer_json(resolution)
+    if resolution.status == "no_identifier":
+        return _refusal_json("invalid_argument", "Provide contact_id, phone, or email.")
+    if resolution.status == "not_found":
+        return json.dumps(
+            {"found": False, "error": "Customer not found", "error_code": "customer_not_found"}
+        )
+    return None
 
 
 async def _log_crm(contact_id: Optional[str], interaction_type: str, summary: str):
@@ -444,14 +513,28 @@ async def create_invoice(
     if items_error:
         return json.dumps({"success": False, "error": items_error})
 
-    # Resolve contact. "Not found" keeps today's behavior (no contact on the
-    # invoice); an outage must not create an invoice without its contact.
+    # Resolve contact. A phone or email that matches nobody keeps today's
+    # behavior (no contact on the invoice). An outage, an ambiguous match (C1)
+    # or an unknown contact_id (C2) must not create an invoice.
     try:
         resolution = await _resolve_contact_id(contact_id, customer_phone, customer_email)
     except Exception as exc:
         return _tool_failure_json(exc, "create_invoice", success=False)
     if resolution.status == "unavailable":
         return _database_unavailable_json()
+    if resolution.status == "ambiguous":
+        return _ambiguous_customer_json(resolution, success=False)
+    if resolution.unknown_contact_id:
+        # C2: a contact_id that names no contact is refused, not dropped.
+        return json.dumps(
+            {
+                "success": False,
+                "found": False,
+                "error": "Customer not found: no customer has that contact_id.",
+                "error_code": "customer_not_found",
+                "retryable": False,
+            }
+        )
     resolved_contact = resolution.contact_id if resolution.status == "resolved" else None
     cid = _uuid.UUID(resolved_contact) if resolved_contact else None
 
@@ -1406,17 +1489,19 @@ async def customer_balance(
     Get outstanding balance for a customer.
 
     Provide contact_id (UUID), phone, or email to identify the customer.
+    outstanding_balance is what the customer owes now, the same figure
+    receivables_summary reports for them. If the phone or email matches more
+    than one customer, the answer is ambiguous_customer with candidates: call
+    again with the right contact_id.
     """
     try:
         resolution = await _resolve_contact_id(contact_id, phone, email)
-        if resolution.status == "unavailable":
-            return _database_unavailable_json()
-        if resolution.status == "not_found":
-            return json.dumps(
-                {"found": False, "error": "Customer not found", "error_code": "customer_not_found"}
-            )
+        refusal = _customer_lookup_refusal(resolution)
+        if refusal is not None:
+            return refusal
         balance = await _repo().get_customer_balance(_uuid.UUID(resolution.contact_id))
-        return json.dumps({"found": True, "balance": balance}, default=str)
+        as_of = balance.pop("as_of")
+        return json.dumps({"found": True, "as_of": as_of, "balance": balance}, default=str)
     except Exception as exc:
         return _tool_failure_json(exc, "customer_balance", found=False, balance=None)
 
@@ -1504,12 +1589,9 @@ async def payment_history(
     """
     try:
         resolution = await _resolve_contact_id(contact_id, phone, email)
-        if resolution.status == "unavailable":
-            return _database_unavailable_json()
-        if resolution.status == "not_found":
-            return json.dumps(
-                {"found": False, "error": "Customer not found", "error_code": "customer_not_found"}
-            )
+        refusal = _customer_lookup_refusal(resolution)
+        if refusal is not None:
+            return refusal
         behavior = await _repo().get_payment_behavior(_uuid.UUID(resolution.contact_id))
         return json.dumps({"found": True, "behavior": behavior}, default=str)
     except Exception as exc:
@@ -1557,8 +1639,17 @@ async def create_service(
         return _tool_failure_json(exc, "create_service", success=False)
     if resolution.status == "unavailable":
         return _database_unavailable_json()
-    if resolution.status == "not_found":
-        return json.dumps({"success": False, "error": "Customer not found. Provide contact_id, phone, or email."})
+    if resolution.status == "ambiguous":
+        return _ambiguous_customer_json(resolution, success=False)
+    if resolution.status != "resolved":
+        return json.dumps(
+            {
+                "success": False,
+                "error": "Customer not found. Provide contact_id, phone, or email.",
+                "error_code": "customer_not_found",
+                "retryable": False,
+            }
+        )
     resolved = resolution.contact_id
 
     from ..storage.repositories.customer_service import get_customer_service_repo
