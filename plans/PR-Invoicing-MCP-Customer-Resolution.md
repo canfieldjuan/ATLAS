@@ -185,7 +185,7 @@ operator-approved cutover and restart.
 |---|---:|
 | `atlas_brain/mcp/invoicing_server.py` | 149 |
 | `atlas_brain/storage/repositories/invoice.py` | 66 |
-| `plans/PR-Invoicing-MCP-Customer-Resolution.md` | 186 |
+| `plans/PR-Invoicing-MCP-Customer-Resolution.md` | 191 |
 | `tests/test_invoicing_mcp_outage_reporting.py` | 9 |
 | `tests/test_invoicing_mcp_read_model.py` | 206 |
-| **Total** | **616** |
+| **Total** | **621** |
