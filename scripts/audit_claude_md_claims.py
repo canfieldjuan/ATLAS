@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify MCP tool counts claimed in CLAUDE.md match @mcp.tool decorators."""
+"""Verify MCP tool counts claimed in CLAUDE.md match the tools each server registers."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _audit_repo_root import audit_repo_root
+from _mcp_tool_registrations import registered_tool_names
 
 REPO_ROOT = audit_repo_root(__file__)
 CLAUDE_MD = REPO_ROOT / "CLAUDE.md"
@@ -38,20 +39,15 @@ MCP_HEADING_PATTERN = re.compile(
     r"^###\s+(?P<name>.+?)\s+MCP Server(?P<suffix>.*)$",
     re.MULTILINE,
 )
-TOOL_DECORATOR_PATTERN = re.compile(r"^\s*@mcp\.tool(?:\s*\(|\s*$)")
-
 MISSING_FILE = "MISSING_FILE"
 MISSING_DIR = "MISSING_DIR"
 
 
-def count_decorators(path: Path) -> int | str:
+def count_registered_tools(path: Path) -> int | str:
+    """Tools the module publishes: @mcp.tool functions and mcp.add_tool calls."""
     if not path.exists():
         return MISSING_FILE
-    return sum(
-        1
-        for line in path.read_text(encoding="utf-8").splitlines()
-        if TOOL_DECORATOR_PATTERN.match(line)
-    )
+    return len(set(registered_tool_names(path)))
 
 
 def actual_count_for(file_key: str) -> int | str:
@@ -61,12 +57,12 @@ def actual_count_for(file_key: str) -> int | str:
             return MISSING_DIR
         total = 0
         for path in sorted(b2b.glob("*.py")):
-            count = count_decorators(path)
+            count = count_registered_tools(path)
             if isinstance(count, str):
                 return count
             total += count
         return total
-    return count_decorators(MCP_DIR / file_key)
+    return count_registered_tools(MCP_DIR / file_key)
 
 
 def audit_claims(text: str) -> list[tuple[str, str, str, str]]:
