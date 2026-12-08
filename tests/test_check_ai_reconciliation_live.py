@@ -684,6 +684,98 @@ def test_severity_colon_rule_labels_correlate_multiline_and_inline_titles():
         assert any("no open scoped Codex review threads remain" in message for message in messages)
 
 
+def test_severity_comma_rule_label_from_the_connector_correlates_its_title():
+    c = load_check()
+    title = "Reject explicit tool names that cannot be resolved"
+    source_body = (
+        f"{title}\n"
+        "R1 (MAJOR), scripts/_mcp_tool_registrations.py:21–23: This is a CLASS defect: "
+        "an unreadable explicit name= is treated as an absent name, silently falling "
+        "back to the function identifier.\n"
+        "AGENTS.md reference: AGENTS.md:L934-L937\n"
+        "Useful? React with 👍 / 👎."
+    )
+
+    assert c._evidenced_root_decision(source_body) == title
+    code, messages = c.evaluate(
+        [thread(resolved=True, body=source_body)],
+        body_with_dispositions(title),
+        BOTS,
+    )
+
+    assert code == 0
+    assert any("no open scoped Codex review threads remain" in message for message in messages)
+
+
+def test_severity_label_separators_follow_a_spec_derived_oracle():
+    """A balanced severity must be followed by a separator and nonempty detail.
+
+    The trusted connector separates `R<n> (SEVERITY)` from its detail with a
+    whitespace-delimited dash, a colon, a comma (`R1 (MAJOR), path:lines:
+    detail`) or plain whitespace. Each complete form is rule evidence both as
+    the line after a title and inline after it. A separator without detail, a
+    comma not followed by whitespace, and a doubled or mixed separator are not
+    evidence, so the title stays unreconciled.
+    """
+    c = load_check()
+    title = "Reject explicit tool names that cannot be resolved"
+    tokens = tuple(
+        reference
+        for reference in ("R1", "R14", "R1/R13")
+    )
+    severities = ("MAJOR", "BLOCKER", "P2")
+    containers = tuple(
+        {
+            "adjacent": "{title}\n{label}",
+            "adjacent-with-connector-tail": (
+                "{title}\n{label}\n"
+                "AGENTS.md reference: AGENTS.md:L934-L937\n"
+                "Useful? React with 👍 / 👎."
+            ),
+            "inline": "{title} {label}",
+        }.items()
+    )
+    families = tuple(
+        {
+            "dash": (" — complete detail", True),
+            "hyphen": (" - complete detail", True),
+            "colon": (": complete detail", True),
+            "spaced-colon": (" : complete detail", True),
+            "whitespace": (" complete detail", True),
+            "comma": (", complete detail", True),
+            "comma-tab": (",\tcomplete detail", True),
+            "comma-location": (", scripts/x.py:21–23: complete detail", True),
+            "comma-glued": (",complete detail", False),
+            "comma-only": (",", False),
+            "comma-then-blank": (", ", False),
+            "double-comma": (",, complete detail", False),
+            "comma-colon": (",: complete detail", False),
+            "colon-only": (":", False),
+            "dash-only": (" —", False),
+        }.items()
+    )
+
+    for token, severity, (container, template), (family, (suffix, complete)) in product(
+        tokens, severities, containers, families
+    ):
+        label = f"{token} ({severity}){suffix}"
+        source_body = template.format(title=title, label=label)
+        expected = title if complete else ""
+        case = (token, severity, container, family)
+
+        assert c._evidenced_root_decision(source_body) == expected, case
+        code, messages = c.evaluate(
+            [thread(resolved=True, body=source_body)],
+            body_with_dispositions(title),
+            BOTS,
+        )
+        assert code == (0 if complete else 1), case
+        if not complete:
+            assert any(
+                "unparseable trusted-bot review title" in message for message in messages
+            ), case
+
+
 def test_severity_less_colon_rule_labels_correlate_adjacent_titles():
     c = load_check()
     title = "Exercise the deployed manifest entrypoint"
