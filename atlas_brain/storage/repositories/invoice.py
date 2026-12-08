@@ -470,6 +470,67 @@ class InvoiceRecord:
     invoice: Optional[dict]
 
 
+@dataclass(frozen=True)
+class ReceivablesSummary:
+    """Contract S1 to S4: what customers owe, as of one read-only snapshot."""
+
+    as_of: date
+    totals: dict
+    aging: dict
+    customers: list[dict]
+    total_matching: int
+    has_more: bool
+    # (amount_owed, contact key, name key) of the last row, when a page follows.
+    next_after: Optional[tuple[Decimal, str, str]]
+    unknown_status_count: int
+
+
+# Contract S3: an open receivable is an invoice the derived facts say is owed
+# and that is not a test fixture. An unknown state is owed nothing (V2).
+_OPEN_RECEIVABLES_CTE = """
+    open_receivables AS (
+        SELECT i.contact_id, i.customer_name, i.issue_date, i.invoice_number,
+               i.due_date, facts_state.payment_state, facts_owed.amount_owed,
+               facts_age.days_past_due,
+               COALESCE(i.contact_id::text, '') AS contact_key,
+               CASE WHEN i.contact_id IS NULL THEN i.customer_name ELSE '' END AS name_key
+        FROM invoices i {facts}
+        WHERE facts_owed.amount_owed > 0 AND NOT facts_state.is_test
+    ),
+    customers AS (
+        SELECT contact_key, name_key,
+               (array_agg(contact_id))[1] AS contact_id,
+               (array_agg(customer_name ORDER BY issue_date DESC, invoice_number DESC))[1]
+                   AS customer_name,
+               array_agg(DISTINCT customer_name) AS billed_names,
+               SUM(amount_owed) AS amount_owed,
+               COALESCE(SUM(amount_owed) FILTER (WHERE days_past_due > 0), 0) AS amount_overdue,
+               count(*) AS open_invoice_count,
+               count(*) FILTER (WHERE payment_state = 'partial') AS partially_paid_invoice_count,
+               MIN(due_date) AS oldest_due_date,
+               MAX(days_past_due) AS max_days_past_due
+        FROM open_receivables
+        GROUP BY contact_key, name_key
+    )
+"""
+
+
+def _summary_customer_row(row: Any) -> dict:
+    """Contract S2: one customer that owes, JSON-ready."""
+    name = row["customer_name"]
+    return {
+        "contact_id": str(row["contact_id"]) if row["contact_id"] is not None else None,
+        "customer_name": name,
+        "other_names": sorted(other for other in row["billed_names"] if other != name),
+        "amount_owed": _money(row["amount_owed"]),
+        "amount_overdue": _money(row["amount_overdue"]),
+        "open_invoice_count": row["open_invoice_count"],
+        "partially_paid_invoice_count": row["partially_paid_invoice_count"],
+        "oldest_due_date": _iso(row["oldest_due_date"]),
+        "max_days_past_due": row["max_days_past_due"],
+    }
+
+
 def _compact_row(row: Any) -> dict:
     """Contract L1: one list row, JSON-ready; no line items and no metadata."""
     return {
@@ -1443,6 +1504,114 @@ class InvoiceRepository:
             raise
         except Exception as e:
             raise DatabaseOperationError("list draft invoices", e)
+
+    async def receivables_summary(
+        self,
+        *,
+        limit: int,
+        after: Optional[tuple[Decimal, str, str]] = None,
+        as_of: Optional[date] = None,
+    ) -> "ReceivablesSummary":
+        """Contract S1 to S5: totals, aging and one page of customers that owe.
+
+        Everything is read in one REPEATABLE READ, READ ONLY transaction and
+        summed in SQL NUMERIC over every open receivable, never over the page.
+        Customers sort by amount owed (largest first), then contact, then name;
+        ``after`` is that key for the last row of the previous page.
+        """
+        if limit < 1:
+            raise ValueError("limit must be at least 1")
+        as_of = as_of or date.today()
+        pool = self._get_pool()
+        if not pool.is_initialized:
+            raise DatabaseUnavailableError("receivables summary")
+
+        facts = _derived_facts_sql()
+        cte = _OPEN_RECEIVABLES_CTE.format(facts=facts)
+        page_params: list = [as_of]
+        keyset = ""
+        if after is not None:
+            page_params.extend(after)
+            keyset = (
+                'WHERE amount_owed < $2::numeric OR (amount_owed = $2::numeric'
+                ' AND (contact_key COLLATE "C", name_key COLLATE "C") > ($3, $4))'
+            )
+        page_params.append(limit + 1)
+        try:
+            async with pool.transaction() as conn:
+                await conn.execute(_READ_SNAPSHOT_SQL)
+                totals = await conn.fetchrow(
+                    f"""
+                    WITH {cte}
+                    SELECT COALESCE(SUM(amount_owed), 0) AS total_owed,
+                           COALESCE(SUM(amount_owed) FILTER (WHERE days_past_due > 0), 0)
+                               AS total_overdue,
+                           COALESCE(SUM(amount_owed) FILTER (WHERE days_past_due = 0), 0)
+                               AS total_current,
+                           count(*) AS open_invoice_count,
+                           (SELECT count(*) FROM customers) AS customer_count,
+                           COALESCE(SUM(amount_owed) FILTER (
+                               WHERE days_past_due BETWEEN 1 AND 30), 0) AS days_1_30,
+                           COALESCE(SUM(amount_owed) FILTER (
+                               WHERE days_past_due BETWEEN 31 AND 60), 0) AS days_31_60,
+                           COALESCE(SUM(amount_owed) FILTER (
+                               WHERE days_past_due BETWEEN 61 AND 90), 0) AS days_61_90,
+                           COALESCE(SUM(amount_owed) FILTER (
+                               WHERE days_past_due > 90), 0) AS days_over_90
+                    FROM open_receivables
+                    """,
+                    as_of,
+                )
+                unknown = await conn.fetchval(
+                    f"""
+                    SELECT count(*) FROM invoices i {facts}
+                    WHERE facts_state.payment_state = 'unknown' AND NOT facts_state.is_test
+                    """,
+                    as_of,
+                )
+                rows = await conn.fetch(
+                    f"""
+                    WITH {cte}
+                    SELECT * FROM customers
+                    {keyset}
+                    ORDER BY amount_owed DESC, contact_key COLLATE "C", name_key COLLATE "C"
+                    LIMIT ${len(page_params)}
+                    """,
+                    *page_params,
+                )
+        except DatabaseUnavailableError:
+            raise
+        except Exception as e:
+            raise DatabaseOperationError("receivables summary", e)
+
+        has_more = len(rows) > limit
+        rows = rows[:limit]
+        next_after = None
+        if has_more:
+            last = rows[-1]
+            next_after = (last["amount_owed"], last["contact_key"], last["name_key"])
+        return ReceivablesSummary(
+            as_of=as_of,
+            totals={
+                "total_owed": _money(totals["total_owed"]),
+                "total_overdue": _money(totals["total_overdue"]),
+                "total_current": _money(totals["total_current"]),
+                "open_invoice_count": totals["open_invoice_count"],
+                "customer_count": totals["customer_count"],
+            },
+            aging={
+                "current": _money(totals["total_current"]),
+                "days_1_30": _money(totals["days_1_30"]),
+                "days_31_60": _money(totals["days_31_60"]),
+                "days_61_90": _money(totals["days_61_90"]),
+                "days_over_90": _money(totals["days_over_90"]),
+            },
+            customers=[_summary_customer_row(row) for row in rows],
+            total_matching=int(totals["customer_count"]),
+            has_more=has_more,
+            next_after=next_after,
+            unknown_status_count=int(unknown),
+        )
 
     async def get_invoice_record(
         self,

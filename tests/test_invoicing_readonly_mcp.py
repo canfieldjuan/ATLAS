@@ -13,6 +13,7 @@ READONLY_TOOLS = {
     "list_pending_drafts",
     "customer_balance",
     "payment_history",
+    "receivables_summary",
     "list_services",
     "get_service",
 }

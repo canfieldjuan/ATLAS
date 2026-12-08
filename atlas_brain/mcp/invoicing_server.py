@@ -294,6 +294,7 @@ TOOL_RETRY_CLASSES: dict[str, str] = {
     "search_invoices": "read",
     "customer_balance": "read",
     "payment_history": "read",
+    "receivables_summary": "read",
     "list_services": "read",
     "get_service": "read",
     "list_pending_drafts": "read",
@@ -525,6 +526,7 @@ def _iso_date(value: Any) -> Any:
 
 InvoiceListLimit = Annotated[int, Field(ge=1, le=100), BeforeValidator(_refuse_boolean)]
 DraftListLimit = Annotated[int, Field(ge=1, le=200), BeforeValidator(_refuse_boolean)]
+SummaryLimit = Annotated[int, Field(ge=1, le=200), BeforeValidator(_refuse_boolean)]
 IsoDate = Annotated[date, BeforeValidator(_iso_date)]
 
 # Contract L1: the keys of one list row, in order.
@@ -548,6 +550,7 @@ INVOICE_LIST_ROW_KEYS = (
 
 _CURSOR_VERSION = 1
 _INVOICE_CURSOR_KIND = "invoices"
+_SUMMARY_CURSOR_KIND = "receivables_summary"
 
 
 def _refusal_json(error_code: str, message: str) -> str:
@@ -641,6 +644,29 @@ def _cursor_position(cursor: str, fingerprint: str) -> tuple[datetime, UUID]:
     if created_at.tzinfo is None:
         raise _InvalidCursor("cursor is not one this server issued")
     return created_at, invoice_id
+
+
+def _summary_cursor_position(cursor: str, fingerprint: str) -> tuple[Decimal, str, str]:
+    """The one admission of a receivables-summary cursor: its sort position.
+
+    The key is the last row's amount owed (a finite decimal above zero), its
+    contact key (a canonical UUID, or empty for a customer with no contact)
+    and its name key (empty unless the contact key is).
+    """
+    key = _decode_cursor(cursor, _SUMMARY_CURSOR_KIND, fingerprint)
+    try:
+        owed_text, contact_key, name_key = key
+        if not all(isinstance(part, str) for part in key):
+            raise TypeError("cursor key parts must be text")
+        owed = Decimal(owed_text)
+        if not owed.is_finite() or owed <= 0 or str(owed) != owed_text:
+            raise ValueError("cursor amount is not one this server issued")
+        if contact_key:
+            if str(UUID(contact_key)) != contact_key or name_key:
+                raise ValueError("cursor contact is not one this server issued")
+    except (ValueError, TypeError, ArithmeticError) as exc:
+        raise _InvalidCursor("cursor is not one this server issued") from exc
+    return owed, contact_key, name_key
 
 
 async def _unknown_contact_json(contact_id: Optional[UUID]) -> Optional[str]:
@@ -1393,6 +1419,71 @@ async def customer_balance(
         return json.dumps({"found": True, "balance": balance}, default=str)
     except Exception as exc:
         return _tool_failure_json(exc, "customer_balance", found=False, balance=None)
+
+
+# ---------------------------------------------------------------------------
+# Tool: receivables_summary
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+async def receivables_summary(
+    cursor: Optional[str] = None,
+    limit: SummaryLimit = 50,
+) -> str:
+    """
+    For any question about what is owed, call this first. Do not add up
+    invoice lists yourself.
+
+    Returns what every customer owes as of today: total_owed, total_overdue,
+    total_current, the aging buckets, and one row per customer that owes,
+    largest first. The totals cover every open receivable, not only the
+    customers on this page, so trust them as given. While has_more is true,
+    call again with next_cursor for more customers; if you need a complete
+    customer list, re-ask from the start rather than mixing old pages.
+
+    Draft invoices are not owed and are not here: use list_pending_drafts for
+    drafts. Use search_invoices with a row's contact_id and status open for
+    that customer's invoices.
+    """
+    arguments, error = _admit_arguments(receivables_summary, {"cursor": cursor, "limit": limit})
+    if error is not None:
+        return error
+    try:
+        fingerprint = _query_fingerprint(_SUMMARY_CURSOR_KIND, {})
+        after = None
+        if arguments.cursor is not None:
+            try:
+                after = _summary_cursor_position(arguments.cursor, fingerprint)
+            except _InvalidCursor as exc:
+                return _refusal_json("invalid_argument", f"cursor: {exc}")
+        summary = await _repo().receivables_summary(limit=arguments.limit, after=after)
+        next_cursor = None
+        if summary.next_after is not None:
+            owed, contact_key, name_key = summary.next_after
+            next_cursor = _encode_cursor(
+                _SUMMARY_CURSOR_KIND, fingerprint, [str(owed), contact_key, name_key]
+            )
+        warnings = []
+        if summary.unknown_status_count:
+            warnings.append(
+                f"{summary.unknown_status_count} invoice(s) with an unrecognized "
+                "status were left out of every total."
+            )
+        return json.dumps(
+            {
+                "as_of": summary.as_of.isoformat(),
+                **summary.totals,
+                "aging": summary.aging,
+                "customers": summary.customers,
+                "returned": len(summary.customers),
+                "total_matching": summary.total_matching,
+                "has_more": summary.has_more,
+                "next_cursor": next_cursor,
+                "warnings": warnings,
+            }
+        )
+    except Exception as exc:
+        return _tool_failure_json(exc, "receivables_summary", customers=[])
 
 
 # ---------------------------------------------------------------------------

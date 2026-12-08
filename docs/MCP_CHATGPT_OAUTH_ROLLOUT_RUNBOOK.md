@@ -12,7 +12,7 @@ The first completed server is:
 - Local module: `atlas_brain.mcp.invoicing_readonly_server`
 - Public MCP URL: `https://atlas-brain.tailc7bd29.ts.net/invoicing-readonly/mcp`
 - Auth mode: OAuth
-- Tool surface: exactly eight read-only invoicing tools
+- Tool surface: exactly nine read-only invoicing tools
 - Verification: discovery smoke, OAuth e2e smoke, and actual ChatGPT connector
   approval all succeeded.
 

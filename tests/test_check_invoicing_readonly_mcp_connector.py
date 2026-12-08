@@ -86,5 +86,5 @@ def test_main_reports_authenticated_tool_surface(monkeypatch, capsys) -> None:
 
     captured = capsys.readouterr()
     assert result == 0
-    assert "exposes 8 read-only invoicing tools" in captured.out
+    assert "exposes 9 read-only invoicing tools" in captured.out
     assert "- get_invoice" in captured.out

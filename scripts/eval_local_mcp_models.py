@@ -203,6 +203,7 @@ PRESETS = {
             "list_pending_drafts",
             "list_services",
             "payment_history",
+            "receivables_summary",
             "search_invoices",
         ),
     ),
