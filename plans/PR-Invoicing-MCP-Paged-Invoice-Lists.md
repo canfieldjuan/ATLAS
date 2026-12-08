@@ -1,4 +1,4 @@
-# PR-Invoicing-MCP-Paged-Lists
+# PR-Invoicing-MCP-Paged-Invoice-Lists
 
 ## Why this slice exists
 
@@ -184,7 +184,7 @@ may be needed; that is an operator step.
 - `atlas_brain/mcp/invoicing_readonly_server.py`
 - `atlas_brain/mcp/invoicing_server.py`
 - `atlas_brain/storage/repositories/invoice.py`
-- `plans/PR-Invoicing-MCP-Paged-Lists.md`
+- `plans/PR-Invoicing-MCP-Paged-Invoice-Lists.md`
 - `tests/test_invoicing_mcp_outage_reporting.py`
 - `tests/test_invoicing_mcp_read_model.py`
 - `tests/test_invoicing_readonly_mcp.py`
@@ -268,7 +268,7 @@ may be needed; that is an operator step.
 | `atlas_brain/mcp/invoicing_readonly_server.py` | 46 |
 | `atlas_brain/mcp/invoicing_server.py` | 366 |
 | `atlas_brain/storage/repositories/invoice.py` | 164 |
-| `plans/PR-Invoicing-MCP-Paged-Lists.md` | 276 |
+| `plans/PR-Invoicing-MCP-Paged-Invoice-Lists.md` | 276 |
 | `tests/test_invoicing_mcp_outage_reporting.py` | 1 |
 | `tests/test_invoicing_mcp_read_model.py` | 409 |
 | `tests/test_invoicing_readonly_mcp.py` | 31 |
