@@ -175,6 +175,22 @@ python scripts/eval_local_mcp_models.py \
   --output artifacts/mcp_model_eval/live/deflection-readonly.jsonl
 ```
 
+The invoicing preset includes `receivables_owed` ("What do customers owe in
+total, and who owes the most?"). It passes when the model calls
+`receivables_summary` and its answer cites the result. To check the figures
+too, point the server at a throwaway database whose ledger you seeded, so the
+expected total and top customer are known, and never at the live database:
+
+```bash
+ATLAS_DB_CONNECTION_STRING="postgresql://postgres@127.0.0.1:<port>/<throwaway-db>" \
+ATLAS_MCP_HOST=127.0.0.1 ATLAS_MCP_INVOICING_READONLY_PORT=8079 \
+ATLAS_MCP_AUTH_TOKEN="$EVAL_TOKEN" \
+  python -m atlas_brain.mcp.invoicing_readonly_server --sse
+```
+
+Confirm the server's first log line names the throwaway database, then pass
+`--mcp-url http://127.0.0.1:8079/mcp --mcp-token "$EVAL_TOKEN"` to the eval.
+
 For a non-LM-Studio endpoint:
 
 ```bash

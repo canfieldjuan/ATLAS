@@ -15,7 +15,6 @@ Run:
 import logging
 import os
 import sys
-from typing import Optional
 
 from mcp.server.fastmcp import FastMCP
 from ._shared_database import shared_database_lifespan
@@ -57,7 +56,8 @@ mcp = FastMCP(
         "Read-only invoicing server for Atlas. "
         "Review invoices, draft blockers, services, balances, and payment "
         "history. This server cannot create, update, approve, send, void, "
-        "record payments, or export PDFs."
+        "record payments, or export PDFs. "
+        + _full.RECEIVABLES_ROUTING_RULE
     ),
     lifespan=_lifespan,
 )
@@ -73,49 +73,18 @@ async def _oauth_approve(request):
     return await handle_approval_request(_oauth_provider, request)
 
 
-# Contract D1 (plans/PR-Invoicing-MCP-Small-Model-Contract.md): the shared
-# invoice read tools are the write server's own functions, so both servers
-# publish one signature, one input schema and one description.
+# Contract D1 (plans/PR-Invoicing-MCP-Small-Model-Contract.md): every tool
+# here is the write server's own function, so both servers publish one
+# signature, one input schema and one description.
 mcp.add_tool(_full.get_invoice)
 mcp.add_tool(_full.list_invoices)
 mcp.add_tool(_full.search_invoices)
 mcp.add_tool(_full.list_pending_drafts)
 mcp.add_tool(_full.receivables_summary)
-
-
-@mcp.tool()
-async def customer_balance(
-    contact_id: Optional[str] = None,
-    phone: Optional[str] = None,
-    email: Optional[str] = None,
-) -> str:
-    """Get outstanding balance for a customer."""
-    return await _full.customer_balance(contact_id=contact_id, phone=phone, email=email)
-
-
-@mcp.tool()
-async def payment_history(
-    contact_id: Optional[str] = None,
-    phone: Optional[str] = None,
-    email: Optional[str] = None,
-) -> str:
-    """Get payment behavior analytics for a customer."""
-    return await _full.payment_history(contact_id=contact_id, phone=phone, email=email)
-
-
-@mcp.tool()
-async def list_services(
-    contact_id: Optional[str] = None,
-    status: Optional[str] = None,
-) -> str:
-    """List customer service agreements."""
-    return await _full.list_services(contact_id=contact_id, status=status)
-
-
-@mcp.tool()
-async def get_service(service_id: str) -> str:
-    """Get a customer service agreement by UUID."""
-    return await _full.get_service(service_id)
+mcp.add_tool(_full.customer_balance)
+mcp.add_tool(_full.payment_history)
+mcp.add_tool(_full.list_services)
+mcp.add_tool(_full.get_service)
 
 
 def _streamable_http_app():

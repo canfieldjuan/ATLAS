@@ -651,6 +651,11 @@ Tools: `get_invoice`, `list_invoices`, `search_invoices`,
 `list_pending_drafts`, `customer_balance`, `payment_history`,
 `list_services`, `get_service`, `receivables_summary`
 
+Every tool here is the write server's own function, registered with
+`mcp.add_tool`, so the two servers publish one signature, one input schema and
+one description per tool. Both servers' instructions carry the routing rule:
+for any question about what is owed, call `receivables_summary` first.
+
 This surface is for authenticated ChatGPT-style connector review when only
 read tools should be available. It deliberately omits
 create/update/approve/send/payment/void/PDF-export and service mutation tools,

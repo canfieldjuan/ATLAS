@@ -1096,6 +1096,72 @@ async def test_unknown_contact_id_is_not_found(ledger):
     assert refused["success"] is False and refused["error_code"] == "customer_not_found"
 
 
+# --- criteria 13 and 14: one registration, and descriptions that route ------------
+
+
+def _published(server) -> dict:
+    return {tool.name: tool for tool in server.mcp._tool_manager.list_tools()}
+
+
+def test_shared_read_tools_have_one_registration():
+    """Criterion 13. The shared names are derived, so a tool added later is
+    covered; the pinned sets only stop the derivation from going empty."""
+    write = _published(invoicing_server)
+    pinned = {
+        invoicing_readonly_server: set(_published(invoicing_readonly_server)),
+        invoicing_draft_writer_server: {"get_invoice", "list_pending_drafts"},
+    }
+    for server, expected in pinned.items():
+        other = _published(server)
+        shared = set(write) & set(other)
+        assert shared >= expected and len(expected) >= 2, server.__name__
+        for name in sorted(shared):
+            assert other[name].fn is write[name].fn, name
+            assert other[name].parameters == write[name].parameters, name
+            assert other[name].description == write[name].description, name
+
+
+# Contract D2, written out here: the phrase each read tool's description must
+# carry so a model picks the right tool and reads its result correctly.
+D2_PHRASES = {
+    "receivables_summary": (
+        "For any question about what is owed, call this first.",
+        "Do not add up invoice lists yourself.",
+        "has_more",
+    ),
+    "search_invoices": ("Use for keyword or date range", "sum amount_owed", "has_more", "get_invoice"),
+    "list_invoices": (
+        "Same query as search_invoices without the keyword and date-range filters",
+        "sum amount_owed",
+        "has_more",
+        "get_invoice",
+    ),
+    "get_invoice": ("Use this for line items and payments",),
+    "list_pending_drafts": ("Drafts are not owed yet", "has_more"),
+    "customer_balance": ("receivables_summary",),
+    "payment_history": ("customer_balance", "receivables_summary"),
+    "list_services": ("not invoices",),
+    "get_service": ("get_invoice",),
+}
+D3_RULE = (
+    "For any question about what is owed, call receivables_summary first. "
+    "Do not add up invoice lists yourself."
+)
+
+
+def test_read_tool_descriptions_route():
+    """Criterion 14. Read through the published tool, where a client sees it."""
+    readonly = _published(invoicing_readonly_server)
+    assert set(D2_PHRASES) == set(readonly)
+    for server in (invoicing_server, invoicing_readonly_server):
+        published = _published(server)
+        for name, phrases in D2_PHRASES.items():
+            description = " ".join(published[name].description.split())
+            for phrase in phrases:
+                assert phrase in description, (server.__name__, name, phrase)
+        assert D3_RULE in server.mcp.instructions, server.__name__
+
+
 # --- guard class closure: argument and cursor admission ----------------------------
 # docs/GUARD_CLASS_CLOSURE.md requirement 3: inputs generated from the grammar,
 # checked against an oracle derived from the contract (V1, L2, L5), not from

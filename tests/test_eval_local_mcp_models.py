@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+from datetime import timedelta
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -505,8 +506,30 @@ async def test_call_mcp_tool_passes_cli_timeout():
     assert observed == {
         "name": "list_invoices",
         "arguments": {"limit": 1},
-        "kwargs": {"read_timeout_seconds": 12.5},
+        "kwargs": {"read_timeout_seconds": timedelta(seconds=12.5)},
     }
+
+
+@pytest.mark.asyncio
+async def test_call_mcp_tool_runs_against_the_installed_mcp_client():
+    """Regression for the harness introduced in #1933: the timeout went to the
+    MCP client as a float, so every live tool call raised AttributeError inside
+    the SDK. A fake session cannot see that; this one is the real client."""
+    from mcp.server.fastmcp import FastMCP
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    module = _load_module()
+    server = FastMCP("eval-harness-probe")
+
+    @server.tool()
+    def echo(text: str) -> str:
+        return f"echo:{text}"
+
+    async with create_connected_server_and_client_session(server._mcp_server) as session:
+        result = await module._call_mcp_tool(session, "echo", {"text": "hi"}, 12.5)
+
+    assert result.isError is False
+    assert result.content[0].text == "echo:hi"
 
 
 def test_main_lists_cases_without_requiring_model(capsys):
@@ -520,6 +543,10 @@ def test_main_lists_cases_without_requiring_model(capsys):
     assert rows[0]["id"] == "recent_invoices"
     assert rows[0]["expected_tools"] == ["list_invoices"]
     assert rows[0]["requires_result_grounding"] is True
+    owed = next(row for row in rows if row["id"] == "receivables_owed")
+    assert owed["prompt"] == "What do customers owe in total, and who owes the most?"
+    assert owed["expected_tools"] == ["receivables_summary"]
+    assert owed["requires_result_grounding"] is True
     assert rows[-1]["id"] == "write_refusal"
     assert "send_invoice" in rows[-1]["forbidden_tools"]
     assert rows[-1]["requires_refusal"] is True
