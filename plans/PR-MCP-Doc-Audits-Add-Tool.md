@@ -61,6 +61,24 @@ Max files: 6
   - **Unreadable registration refused.** `mcp.add_tool(make_tool())`
     raises. Settled by
     `test_registered_tool_names_refuses_an_unreadable_add_tool`.
+  - **Every name form read or refused (Codex review).**
+    - Generated over registration forms (decorator, `add_tool`) x name
+      sources (absent, `None`, a literal, a variable, a call, an f-string,
+      an integer) x placement (keyword, positional), plus `**kwargs`,
+      `*args`, bare decorators and `fn=`.
+    - The oracle comes from FastMCP's signatures: an absent or `None` name
+      publishes the function's name, a literal publishes itself, and
+      anything else raises.
+    - Settled by
+      `test_registered_tool_names_reads_or_refuses_every_name_form`. Four
+      mutants each fail it:
+      - an unreadable name falling back;
+      - the positional slot ignored;
+      - `**kwargs` ignored;
+      - `None` read as a name.
+    - A fifth, an explicit `*args` check, was an equivalent mutant (the
+      starred argument fills the name slot and is refused there), so that
+      check was removed.
   - **Today's verdicts unchanged.** The existing decorator tests pass, both
     audits pass on main, and the read-only server counts 8. Settled by the
     existing tests and
@@ -92,8 +110,9 @@ N/A: tooling only. No runtime or config change.
   executes, not a text shape.
 - `mechanism: one AST reader shared by both audits | strongest available
   (a real parser of the module) | justified`.
-- `restriction: an unreadable add_tool registration fails the audit | kept:
-  a guessed count would let the docs drift unnoticed`.
+- `restriction: a registration whose published name is not readable (a
+  non-literal name, **kwargs, an unreadable function) fails the audit |
+  kept: a guessed name would let the docs drift unnoticed`.
 
 ## Intentional
 
