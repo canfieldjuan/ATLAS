@@ -36,7 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MCP_DIR = ROOT / "atlas_brain" / "mcp"
 MIGRATIONS = ROOT / "atlas_brain" / "storage" / "migrations"
 TOKEN = "shared-pool-test-token-0123456789abcdef"
-EMPTY_LIST = {"invoices": [], "count": 0}
+EMPTY_LIST = {"invoices": [], "returned": 0, "total_matching": 0, "has_more": False, "next_cursor": None}
 
 
 @pytest.fixture
@@ -175,7 +175,9 @@ async def _sse_session(stack: AsyncExitStack, url: str):
 
 async def _list_invoices(session) -> dict:
     result = await session.call_tool("list_invoices", {})
-    return json.loads(result.content[0].text)
+    page = json.loads(result.content[0].text)
+    del page["as_of"]  # the server's date, not the pool's state
+    return page
 
 
 async def _eventually(predicate, what: str) -> None:

@@ -367,9 +367,15 @@ def _iso(value: Any) -> Optional[str]:
 
 # -- Derived invoice facts (plans/PR-Invoicing-MCP-Small-Model-Contract.md) --
 
+# V1: the stored invoice statuses. The list tools' status filter also accepts
+# "open", which means the receivables service's OPEN_INVOICE_STATUSES.
+INVOICE_STATUSES = ("draft", "sent", "partial", "overdue", "paid", "void")
+INVOICE_STATUS_OPEN = "open"
+INVOICE_STATUS_FILTERS = INVOICE_STATUSES + (INVOICE_STATUS_OPEN,)
 # V5: the marker the test fixtures carry.
 TEST_INVOICE_SOURCE = "test"
 
+_READ_SNAPSHOT_SQL = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
 _DERIVED_FACT_COLUMNS = (
     "facts_state.payment_state, facts_owed.amount_owed,"
     " facts_age.days_past_due, facts_state.is_test"
@@ -426,10 +432,63 @@ def _derived_facts_sql() -> str:
     """
 
 
+def _money(value: Any) -> Optional[float]:
+    # NUMERIC(12,2) converted once for JSON; no arithmetic happens on floats.
+    return float(value) if isinstance(value, Decimal) else value
+
+
+@dataclass(frozen=True)
+class InvoiceQuery:
+    """Contract L3: the invoice list filters. Every one is applied in SQL."""
+
+    status: Optional[str] = None
+    contact_id: Optional[UUID] = None
+    business_context_id: Optional[str] = None
+    keyword: Optional[str] = None
+    from_date: Optional[date] = None
+    to_date: Optional[date] = None
+    include_test: bool = False
+
+    def __post_init__(self) -> None:
+        if self.status is not None and self.status not in INVOICE_STATUS_FILTERS:
+            raise ValueError(f"unknown invoice status filter: {self.status!r}")
+
+
+@dataclass(frozen=True)
+class InvoicePage:
+    as_of: date
+    rows: list[dict]
+    total_matching: int
+    has_more: bool
+    # (created_at, id) of the last row, when another page follows.
+    next_after: Optional[tuple[datetime, UUID]]
+
+
 @dataclass(frozen=True)
 class InvoiceRecord:
     as_of: date
     invoice: Optional[dict]
+
+
+def _compact_row(row: Any) -> dict:
+    """Contract L1: one list row, JSON-ready; no line items and no metadata."""
+    return {
+        "invoice_number": row["invoice_number"],
+        "customer_name": row["customer_name"],
+        "status": row["status"],
+        "payment_state": row["payment_state"],
+        "amount_owed": _money(row["amount_owed"]),
+        "days_past_due": row["days_past_due"],
+        "due_date": _iso(row["due_date"]),
+        "issue_date": _iso(row["issue_date"]),
+        "total_amount": _money(row["total_amount"]),
+        "amount_paid": _money(row["amount_paid"]),
+        "invoice_id": str(row["id"]),
+        "contact_id": str(row["contact_id"]) if row["contact_id"] is not None else None,
+        "reminder_count": row["reminder_count"],
+        "line_item_count": row["line_item_count"],
+        "is_test": row["is_test"],
+    }
 
 
 class InvoiceRepository:
@@ -1233,6 +1292,111 @@ class InvoiceRepository:
             raise
         except Exception as e:
             raise DatabaseOperationError("search invoices", e)
+
+    # -- Read model (plans/PR-Invoicing-MCP-Small-Model-Contract.md) -------
+
+    def _query_conditions(self, query: "InvoiceQuery", params: list) -> list[str]:
+        """Contract L3: every list filter as SQL, applied before any limit."""
+
+        def bind(value: Any) -> str:
+            params.append(value)
+            return f"${len(params)}"
+
+        conditions: list[str] = []
+        if query.status == INVOICE_STATUS_OPEN:
+            conditions.append(f"i.status = ANY({bind(list(_open_statuses()))}::text[])")
+        elif query.status is not None:
+            conditions.append(f"i.status = {bind(query.status)}")
+        if query.contact_id is not None:
+            conditions.append(f"i.contact_id = {bind(query.contact_id)}")
+        if query.business_context_id:
+            conditions.append(f"i.business_context_id = {bind(query.business_context_id)}")
+        if query.keyword:
+            pattern = bind(f"%{query.keyword}%")
+            conditions.append(
+                f"(i.invoice_number ILIKE {pattern} OR i.customer_name ILIKE {pattern}"
+                f" OR i.notes ILIKE {pattern})"
+            )
+        if query.from_date is not None:
+            conditions.append(f"i.issue_date >= {bind(query.from_date)}")
+        if query.to_date is not None:
+            conditions.append(f"i.issue_date <= {bind(query.to_date)}")
+        if not query.include_test:
+            conditions.append("NOT facts_state.is_test")
+        return conditions
+
+    async def list_invoice_page(
+        self,
+        query: "InvoiceQuery",
+        *,
+        limit: int,
+        after: Optional[tuple[datetime, UUID]] = None,
+        as_of: Optional[date] = None,
+    ) -> "InvoicePage":
+        """Contract L2/L3: one page of compact invoice rows, newest first.
+
+        ``total_matching`` and the page are read in one REPEATABLE READ, READ
+        ONLY transaction, so a response never disagrees with itself. ``after``
+        is the ``(created_at, id)`` of the last row of the previous page.
+        """
+        if limit < 1:
+            raise ValueError("limit must be at least 1")
+        as_of = as_of or date.today()
+        pool = self._get_pool()
+        if not pool.is_initialized:
+            raise DatabaseUnavailableError("list invoices")
+
+        params: list = [as_of]
+        conditions = self._query_conditions(query, params)
+        count_where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        page_params = list(params)
+        page_conditions = list(conditions)
+        if after is not None:
+            page_params.extend(after)
+            page_conditions.append(
+                f"(i.created_at, i.id) < (${len(page_params) - 1}::timestamptz,"
+                f" ${len(page_params)}::uuid)"
+            )
+        page_params.append(limit + 1)
+        page_where = f"WHERE {' AND '.join(page_conditions)}" if page_conditions else ""
+        facts = _derived_facts_sql()
+
+        try:
+            async with pool.transaction() as conn:
+                await conn.execute(_READ_SNAPSHOT_SQL)
+                total = await conn.fetchval(
+                    f"SELECT count(*) FROM invoices i {facts} {count_where}", *params
+                )
+                rows = await conn.fetch(
+                    f"""
+                    SELECT i.id, i.created_at, i.invoice_number, i.customer_name,
+                           i.status, {_DERIVED_FACT_COLUMNS}, i.due_date,
+                           i.issue_date, i.total_amount, i.amount_paid,
+                           i.contact_id, i.reminder_count,
+                           CASE WHEN jsonb_typeof(i.line_items) = 'array'
+                                THEN jsonb_array_length(i.line_items) ELSE 0
+                           END AS line_item_count
+                    FROM invoices i {facts}
+                    {page_where}
+                    ORDER BY i.created_at DESC, i.id DESC
+                    LIMIT ${len(page_params)}
+                    """,
+                    *page_params,
+                )
+        except DatabaseUnavailableError:
+            raise
+        except Exception as e:
+            raise DatabaseOperationError("list invoices", e)
+
+        has_more = len(rows) > limit
+        rows = rows[:limit]
+        return InvoicePage(
+            as_of=as_of,
+            rows=[_compact_row(row) for row in rows],
+            total_matching=int(total),
+            has_more=has_more,
+            next_after=(rows[-1]["created_at"], rows[-1]["id"]) if has_more else None,
+        )
 
     async def get_invoice_record(
         self,
