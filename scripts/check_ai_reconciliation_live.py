@@ -59,7 +59,7 @@ _LEADING_POTENTIAL_RULE_REFERENCE_RE = (
 _RULE_SEVERITY_RE = r"\([A-Z][A-Z0-9 _-]*\)"
 _LEGACY_COMPLETE_RULE_LABEL_RE = (
     rf"{_RULE_REFERENCE_RE}(?:"
-    rf"\s+{_RULE_SEVERITY_RE}(?:\s+[—-]\s+\S|\s*:\s+\S|\s+(?![:—-])\S)"
+    rf"\s+{_RULE_SEVERITY_RE}(?:\s+[—-]\s+\S|\s*:\s+\S|,\s+\S|\s+(?![:—-])\S)"
     rf"|\s+[—-]\s+\S"
     rf")"
 )
