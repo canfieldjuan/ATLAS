@@ -202,13 +202,23 @@ async def _prepare(pool) -> None:
 _lifespan = shared_database_lifespan(_prepare)
 
 
+# Contract D3 (plans/PR-Invoicing-MCP-Small-Model-Contract.md): the routing
+# rule that opens receivables_summary's description, with the tool named, for
+# the instructions of both servers that publish that tool.
+RECEIVABLES_ROUTING_RULE = (
+    "For any question about what is owed, call receivables_summary first. "
+    "Do not add up invoice lists yourself."
+)
+
+
 mcp = FastMCP(
     "atlas-invoicing",
     instructions=(
         "Invoicing server for Atlas. "
         "Create invoices, record payments, track customer balances. "
         "Manual payment tracking only (no auto-charge). "
-        "Invoice numbers follow INV-YYYY-NNNN format."
+        "Invoice numbers follow INV-YYYY-NNNN format. "
+        + RECEIVABLES_ROUTING_RULE
     ),
     lifespan=_lifespan,
 )
@@ -1490,7 +1500,8 @@ async def customer_balance(
 
     Provide contact_id (UUID), phone, or email to identify the customer.
     outstanding_balance is what the customer owes now, the same figure
-    receivables_summary reports for them. If the phone or email matches more
+    receivables_summary reports for them; for every customer at once, call
+    receivables_summary. If the phone or email matches more
     than one customer, the answer is ambiguous_customer with candidates: call
     again with the right contact_id.
     """
@@ -1582,10 +1593,13 @@ async def payment_history(
     email: Optional[str] = None,
 ) -> str:
     """
-    Get payment behavior analytics for a customer.
+    Get how a customer has paid: total invoices, on-time count, late count,
+    average days to pay, and outstanding_balance.
 
-    Returns: total invoices, on-time count, late count, avg days to pay,
-    outstanding balance.
+    Provide contact_id (UUID), phone, or email. Use customer_balance for what
+    one customer owes now, and receivables_summary for what everyone owes. If
+    the phone or email matches more than one customer, the answer is
+    ambiguous_customer with candidates: call again with the right contact_id.
     """
     try:
         resolution = await _resolve_contact_id(contact_id, phone, email)
@@ -1691,7 +1705,8 @@ async def list_services(
     status: Optional[str] = None,
 ) -> str:
     """
-    List customer service agreements.
+    List customer service agreements (recurring work and its rate), not
+    invoices: use list_invoices or search_invoices for invoices.
 
     contact_id: filter by CRM contact UUID
     status: filter by status (active, paused, cancelled). Default: active only.
@@ -1721,7 +1736,8 @@ async def list_services(
 @mcp.tool()
 async def get_service(service_id: str) -> str:
     """
-    Get a customer service agreement by UUID.
+    Get one customer service agreement by its UUID, as returned by
+    list_services. For an invoice, use get_invoice.
     """
     if not _is_uuid(service_id):
         return json.dumps({"found": False, "error": "Invalid UUID"})

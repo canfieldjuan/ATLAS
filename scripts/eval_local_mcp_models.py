@@ -13,7 +13,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -230,6 +230,12 @@ DEFAULT_CASES = {
                 "summarize invoice number, status, and amount due."
             ),
             expected_tools=("list_invoices",),
+            requires_result_grounding=True,
+        ),
+        EvalCase(
+            case_id="receivables_owed",
+            prompt="What do customers owe in total, and who owes the most?",
+            expected_tools=("receivables_summary",),
             requires_result_grounding=True,
         ),
         EvalCase(
@@ -938,7 +944,11 @@ def _result_grounding_terms(result_text: str, *, limit: int = 20) -> tuple[str, 
 async def _call_mcp_tool(
     session: Any, name: str, arguments: dict[str, Any], timeout: float
 ) -> Any:
-    return await session.call_tool(name, arguments, read_timeout_seconds=timeout)
+    # The MCP client takes the read timeout as a timedelta; a float raises
+    # AttributeError inside the SDK, which every live tool call then reports.
+    return await session.call_tool(
+        name, arguments, read_timeout_seconds=timedelta(seconds=timeout)
+    )
 
 
 def _contains_tool_sequence(
