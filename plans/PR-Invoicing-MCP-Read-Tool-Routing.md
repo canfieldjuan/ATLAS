@@ -153,12 +153,12 @@ slice 2, on an operator-approved cutover and restart.
 | File | LOC |
 |---|---:|
 | `CLAUDE.md` | 5 |
-| `atlas_brain/mcp/invoicing_readonly_server.py` | 54 |
-| `atlas_brain/mcp/invoicing_server.py` | 34 |
+| `atlas_brain/mcp/invoicing_readonly_server.py` | 49 |
+| `atlas_brain/mcp/invoicing_server.py` | 30 |
 | `docs/local_mcp_model_eval_runbook.md` | 16 |
-| `plans/PR-Invoicing-MCP-Read-Tool-Routing.md` | 152 |
+| `plans/PR-Invoicing-MCP-Read-Tool-Routing.md` | 164 |
 | `scripts/eval_local_mcp_models.py` | 14 |
 | `tests/test_eval_local_mcp_models.py` | 29 |
 | `tests/test_invoicing_mcp_read_model.py` | 66 |
 | `tests/test_invoicing_readonly_mcp.py` | 2 |
-| **Total** | **372** |
+| **Total** | **375** |
