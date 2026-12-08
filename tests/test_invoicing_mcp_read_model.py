@@ -25,7 +25,7 @@ import pytest
 from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import ValidationError
 
-from atlas_brain.mcp import invoicing_readonly_server, invoicing_server
+from atlas_brain.mcp import invoicing_draft_writer_server, invoicing_readonly_server, invoicing_server
 
 ROOT = Path(__file__).parents[1]
 MIGRATIONS = ROOT / "atlas_brain/storage/migrations"
@@ -640,7 +640,10 @@ ARGUMENT_TOKENS = {
         ),
     },
 }
-ARGUMENT_TOKENS["to_date"] = ARGUMENT_TOKENS["from_date"]
+ARGUMENT_TOKENS["draft_limit"] = {
+    True: (1, 25, 100, 101, 199, 200, "150"),
+    False: (0, -1, 201, 10**6, None, 2.5, "ten", True, False),
+}
 
 # Containers: only the bare value can be an argument; every wrapped form is refused.
 ARGUMENT_CONTAINERS = {
@@ -650,11 +653,21 @@ ARGUMENT_CONTAINERS = {
     "json_list_text": lambda value: json.dumps([value], default=str),
 }
 
-# Families: each read tool and the arguments it takes.
+# Families: each read tool, its arguments, and the grammar each argument follows.
 TOOL_FAMILIES = {
-    "list_invoices": ("status", "contact_id", "limit", "include_test"),
-    "search_invoices": ("status", "contact_id", "limit", "include_test", "from_date", "to_date"),
+    "list_invoices": {
+        "status": "status", "contact_id": "contact_id", "limit": "limit",
+        "include_test": "include_test",
+    },
+    "search_invoices": {
+        "status": "status", "contact_id": "contact_id", "limit": "limit",
+        "include_test": "include_test", "from_date": "from_date", "to_date": "from_date",
+    },
+    "list_pending_drafts": {
+        "contact_id": "contact_id", "limit": "draft_limit", "only_blocked": "include_test",
+    },
 }
+SERVERS = (invoicing_server, invoicing_readonly_server, invoicing_draft_writer_server)
 
 
 def _mcp_boundary_admits(server, tool_name: str, arguments: dict) -> bool:
@@ -677,14 +690,16 @@ def test_argument_admission_closes_the_class():
     cases = [
         (tool, argument, admitted, token)
         for tool, arguments in TOOL_FAMILIES.items()
-        for argument in arguments
-        for admitted, tokens in ARGUMENT_TOKENS[argument].items()
+        for argument, grammar in arguments.items()
+        for admitted, tokens in ARGUMENT_TOKENS[grammar].items()
         for token in tokens
     ]
     mismatches = []
     for (tool, argument, admitted, token), (container, wrap), server in itertools.product(
-        cases, ARGUMENT_CONTAINERS.items(), (invoicing_server, invoicing_readonly_server)
+        cases, ARGUMENT_CONTAINERS.items(), SERVERS
     ):
+        if tool not in server.mcp._tool_manager._tools:
+            continue  # this server does not publish the tool
         expected = admitted and container == "scalar"
         arguments = {argument: wrap(token)}
         for path, verdict in (
