@@ -86,7 +86,7 @@ Max files: 9
   the read-only servers; both servers' instructions.
 - Risk areas: a connector that cached the old descriptions needs a
   refresh.
-- Reviewer rules triggered: R1, R5 (`atlas_brain/mcp/**`), R8.
+- Reviewer rules triggered: R1, R2, R5 (`atlas_brain/mcp/**`), R8.
 
 ### Deployed-config probing
 
