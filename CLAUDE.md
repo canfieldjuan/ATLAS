@@ -17,7 +17,7 @@ accepted plan docs, and explicit operator decisions choose what to build next.
 | **B2B Churn Intelligence** | `atlas-churn-ui`, `atlas-intel-ui`, MCP `b2b_churn_server` (83 tools), 19 review sources, displacement graph, weekly reports, calibration loop, webhooks | **Shipped** — Intelligence Platform Roadmap phases 0–7 complete |
 | **Consumer Intelligence** | MCP `intelligence_server` (33 tools), brand registry, displacement edges, market reports, PDF export | **Shipped** — Consumer Roadmap phases 0–6+ complete |
 | **Content Ops Pipeline** | `extracted_content_pipeline/` (~77 KLOC), blog post + B2B campaign + landing page + report + sales-brief generation, signal extraction, generated-asset review API | **Active iteration** — 39 of 65 open plans; signal extraction + scope wiring + landing-page wired; 4 more generators pending LLM/repo factories |
-| **Communications + CRM + Calendar + Invoicing** | MCP servers (CRM 10, Email 9, Twilio 10, Calendar 8, Invoicing 20), Postgres `contacts`/`appointments`, Gmail/IMAP/Resend, Google Calendar/CalDAV, NocoDB admin UI | **Shipped** |
+| **Communications + CRM + Calendar + Invoicing** | MCP servers (CRM 10, Email 9, Twilio 10, Calendar 8, Invoicing 21), Postgres `contacts`/`appointments`, Gmail/IMAP/Resend, Google Calendar/CalDAV, NocoDB admin UI | **Shipped** |
 | **Knowledge graph memory** | MCP `memory_server` (15 tools), Postgres short-term + Neo4j/Graphiti long-term via `graphiti-wrapper` (port 8001) | **Shipped** |
 | **Universal scraper** | MCP `scraper_server` (5 tools), LLM-driven schema extraction, Playwright JS rendering | **Shipped** |
 | **Voice + Home Automation** | `atlas_brain/voice/`, ASR (Nemotron 0.6B, port 8081), wake-word + VAD + capture, Home Assistant + MQTT capability registry, intent dispatch | **Built but not yet routed through agent** — historical voice-to-voice context remains in `BUILD_SPEC.md`, but current work is governed by active issues/plans and `docs/CURRENT_PRODUCT_DISCIPLINE.md` |
@@ -251,8 +251,8 @@ atlas_brain/
 | Email                   | 8057 | 9     | `atlas_brain.mcp.email_server`        |
 | Twilio                  | 8058 | 10    | `atlas_brain.mcp.twilio_server`       |
 | Calendar                | 8059 | 8     | `atlas_brain.mcp.calendar_server`     |
-| Invoicing               | 8060 | 20    | `atlas_brain.mcp.invoicing_server`    |
-| Invoicing Readonly      | 8065 | 8     | `atlas_brain.mcp.invoicing_readonly_server` |
+| Invoicing               | 8060 | 21    | `atlas_brain.mcp.invoicing_server`    |
+| Invoicing Readonly      | 8065 | 9     | `atlas_brain.mcp.invoicing_readonly_server` |
 | Content Ops Deflection Readonly | 8067 | 3 | `atlas_brain.mcp.content_ops_deflection_readonly_server` |
 | Content Ops Marketer Verify | 8068 | 1 | `atlas_brain.mcp.content_ops_marketer_verify_server` |
 | Intelligence            | 8061 | 33    | `atlas_brain.mcp.intelligence_server` |
@@ -561,7 +561,7 @@ ATLAS_TOOLS_CALDAV_CALENDAR_URL=   # optional; auto-discovered via PROPFIND if b
 ATLAS_MCP_CALENDAR_PORT=8059  # Calendar MCP server (SSE mode only)
 ```
 
-### Invoicing MCP Server (20 tools)
+### Invoicing MCP Server (21 tools)
 ```bash
 # stdio mode (Claude Desktop / Cursor)
 python -m atlas_brain.mcp.invoicing_server
@@ -575,7 +575,11 @@ Tools: `create_invoice`, `get_invoice`, `list_invoices`, `update_invoice`,
 `payment_history`, `create_service`, `list_services`, `get_service`,
 `update_service`, `set_service_status`, `search_invoices`,
 `list_pending_drafts`, `approve_and_send`, `export_invoice_pdf`,
-`restore_voided_invoice`
+`restore_voided_invoice`, `receivables_summary`
+
+`receivables_summary` answers "who owes what" in one call: totals, aging
+buckets and one row per customer that owes, summed in SQL over every open
+receivable (`plans/PR-Invoicing-MCP-Small-Model-Contract.md`, S1 to S5).
 
 `restore_voided_invoice` returns a wrongly voided invoice to its post-send
 state only with a Gmail Sent message that names the invoice number (subject or
@@ -609,7 +613,7 @@ probe. If the readiness probe fails, disable the receivables API again and
 roll back to the last known-good Atlas deployment/config before reopening
 traffic to that surface.
 
-### Invoicing Readonly MCP Server (8 tools)
+### Invoicing Readonly MCP Server (9 tools)
 ```bash
 # stdio mode (read-only tools only)
 python -m atlas_brain.mcp.invoicing_readonly_server
@@ -645,7 +649,7 @@ python scripts/check_invoicing_readonly_mcp_connector.py \
 
 Tools: `get_invoice`, `list_invoices`, `search_invoices`,
 `list_pending_drafts`, `customer_balance`, `payment_history`,
-`list_services`, `get_service`
+`list_services`, `get_service`, `receivables_summary`
 
 This surface is for authenticated ChatGPT-style connector review when only
 read tools should be available. It deliberately omits
@@ -686,7 +690,7 @@ After discovery passes, run
 temporary OAuth client, approves it with
 `ATLAS_MCP_INVOICING_READONLY_OAUTH_APPROVAL_TOKEN`, exchanges the authorization
 code for a bearer token, and lists the MCP tools. It must report exactly the
-eight read-only tools above and does not call invoice/service/balance/payment
+nine read-only tools above and does not call invoice/service/balance/payment
 tools.
 
 Use `scripts/start_invoicing_readonly_oauth_server.py` for local operator

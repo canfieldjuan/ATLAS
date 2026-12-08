@@ -123,6 +123,7 @@ _UNAVAILABLE_CALLS = (
     ("customer_balance", {"email": "someone@example.test"}),
     ("payment_history", {"email": "someone@example.test"}),
     ("list_pending_drafts", {}),
+    ("receivables_summary", {}),
     ("record_payment", {"invoice_id": str(uuid4()), "amount": 10.0}),
     (
         "restore_voided_invoice",
@@ -143,7 +144,11 @@ async def test_invoicing_tools_report_database_unavailable(dead_pool, tool, argu
 
 @pytest.mark.parametrize(
     ("tool", "arguments"),
-    (("get_invoice", {"invoice_id": str(uuid4())}), ("customer_balance", {"email": "someone@example.test"})),
+    (
+        ("get_invoice", {"invoice_id": str(uuid4())}),
+        ("customer_balance", {"email": "someone@example.test"}),
+        ("receivables_summary", {}),
+    ),
 )
 async def test_readonly_tools_report_database_unavailable(dead_pool, tool, arguments):
     assert await _call(invoicing_readonly_server, tool, arguments) == DATABASE_UNAVAILABLE

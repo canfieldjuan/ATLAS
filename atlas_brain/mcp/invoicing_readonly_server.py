@@ -80,6 +80,7 @@ mcp.add_tool(_full.get_invoice)
 mcp.add_tool(_full.list_invoices)
 mcp.add_tool(_full.search_invoices)
 mcp.add_tool(_full.list_pending_drafts)
+mcp.add_tool(_full.receivables_summary)
 
 
 @mcp.tool()

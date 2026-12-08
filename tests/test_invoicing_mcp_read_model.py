@@ -606,6 +606,296 @@ def test_derived_facts_single_owner():
         assert _derived_fact_violations(snippet, "control") == [], snippet
 
 
+# --- slice 2, part A: receivables_summary (contract S1 to S5) ----------------------
+
+S1_KEYS = [
+    "as_of", "total_owed", "total_overdue", "total_current", "open_invoice_count",
+    "customer_count", "aging", "customers", "returned", "total_matching", "has_more",
+    "next_cursor", "warnings",
+]
+S2_KEYS = [
+    "contact_id", "customer_name", "other_names", "amount_owed", "amount_overdue",
+    "open_invoice_count", "partially_paid_invoice_count", "oldest_due_date",
+    "max_days_past_due",
+]
+AGING_KEYS = ["current", "days_1_30", "days_31_60", "days_61_90", "days_over_90"]
+
+
+def _bucket(days: int) -> str:
+    if days <= 0:
+        return "current"
+    if days <= 30:
+        return "days_1_30"
+    if days <= 60:
+        return "days_31_60"
+    if days <= 90:
+        return "days_61_90"
+    return "days_over_90"
+
+
+async def _seed_summary_ledger(ledger) -> dict:
+    """Seed several customers and return the summary an independent oracle expects.
+
+    The tools read the server's current date, so every due date is relative
+    to today.
+    """
+    today = date.today()
+    alpha, beta, gamma, delta = sorted([await ledger.contact() for _ in range(4)], key=str)
+    seeds = [
+        # (contact, name, status, total, paid, days past due, source, issue offset)
+        (alpha, "Alpha Dental", "sent", "300.00", "0", -5, None, 10),
+        (alpha, "Alpha Dental Group", "overdue", "200.00", "50.00", 40, None, 60),
+        (beta, "Beta Law", "overdue", "500.00", "0", 95, None, 120),
+        # gamma and delta owe the same amount, so only the contact orders them.
+        (gamma, "Gamma Realty", "partial", "250.00", "150.00", 0, None, 20),
+        (delta, "Delta Bank", "sent", "100.00", "0", 1, None, 15),
+        # A customer with no contact: both invoices share one exact name.
+        (None, "Walk-in Office", "sent", "40.00", "0", 31, None, 45),
+        (None, "Walk-in Office", "sent", "10.00", "0", -3, None, 5),
+        # A second customer with no contact stays its own row.
+        (None, "Corner Shop", "sent", "5.00", "0", 2, None, 8),
+        # Not receivables: draft, void, paid, fully paid but still open, a test
+        # fixture, and a status outside the vocabulary.
+        (alpha, "Alpha Dental", "draft", "999.00", "0", 10, None, 1),
+        (beta, "Beta Law", "void", "999.00", "0", 10, None, 1),
+        (gamma, "Gamma Realty", "paid", "999.00", "999.00", 10, None, 1),
+        (delta, "Delta Bank", "sent", "75.00", "75.00", 10, None, 1),
+        (beta, "Beta Law", "overdue", "999.00", "0", 10, "test", 1),
+        (gamma, "Gamma Realty", "disputed", "999.00", "0", 10, None, 1),
+    ]
+    groups: dict = {}
+    aging = {key: Decimal(0) for key in AGING_KEYS}
+    for contact, name, status, total, paid, days, source, issued in seeds:
+        await ledger.invoice(
+            status=status, total=total, paid=paid, due=today - timedelta(days=days),
+            source=source, contact_id=contact, customer=name,
+            issue=today - timedelta(days=issued),
+        )
+        owed = Decimal(total) - Decimal(paid)
+        if status not in ("sent", "partial", "overdue") or owed <= 0 or source == "test":
+            continue
+        late = max(days, 0)
+        group = groups.setdefault(
+            (str(contact) if contact else "", "" if contact else name),
+            {"contact_id": str(contact) if contact else None, "names": [], "owed": Decimal(0),
+             "overdue": Decimal(0), "count": 0, "partial": 0, "oldest": None, "late": 0},
+        )
+        group["names"].append((today - timedelta(days=issued), name))
+        group["owed"] += owed
+        group["overdue"] += owed if late else 0
+        group["count"] += 1
+        group["partial"] += Decimal(paid) > 0
+        due = today - timedelta(days=days)
+        group["oldest"] = due if group["oldest"] is None else min(group["oldest"], due)
+        group["late"] = max(group["late"], late)
+        aging[_bucket(days)] += owed
+    customers = []
+    for key, group in sorted(groups.items(), key=lambda item: (-item[1]["owed"], item[0])):
+        newest = max(group["names"])[1]
+        customers.append({
+            "contact_id": group["contact_id"], "customer_name": newest,
+            "other_names": sorted({name for _, name in group["names"]} - {newest}),
+            "amount_owed": float(group["owed"]), "amount_overdue": float(group["overdue"]),
+            "open_invoice_count": group["count"],
+            "partially_paid_invoice_count": group["partial"],
+            "oldest_due_date": group["oldest"].isoformat(), "max_days_past_due": group["late"],
+        })
+    total = sum(aging.values())
+    return {
+        "as_of": today.isoformat(),
+        "total_owed": float(total),
+        "total_overdue": float(total - aging["current"]),
+        "total_current": float(aging["current"]),
+        "open_invoice_count": sum(group["count"] for group in groups.values()),
+        "customer_count": len(groups),
+        "aging": {key: float(value) for key, value in aging.items()},
+        "customers": customers,
+    }
+
+
+async def _walk_summary(server, limit: int) -> list[dict]:
+    return await _walk(server, "receivables_summary", {"limit": limit})
+
+
+@pytest.mark.integration
+async def test_receivables_summary_invariants(ledger):
+    expected = await _seed_summary_ledger(ledger)
+    assert expected["customer_count"] == 6 and expected["total_owed"] == 1205.0
+
+    for server in (invoicing_server, invoicing_readonly_server):
+        for limit in (1, 2, 50):
+            pages = await _walk_summary(server, limit)
+            assert len(pages) == -(-expected["customer_count"] // limit)
+            customers = [row for page in pages for row in page["customers"]]
+            assert customers == expected["customers"]
+            for page in pages:
+                assert list(page) == S1_KEYS
+                assert all(list(row) == S2_KEYS for row in page["customers"])
+                assert list(page["aging"]) == AGING_KEYS
+                # Every page reports the totals over every receivable (S3).
+                for key in ("as_of", "total_owed", "total_overdue", "total_current",
+                            "open_invoice_count", "customer_count", "aging"):
+                    assert page[key] == expected[key], key
+                assert page["total_matching"] == page["customer_count"]
+                assert page["returned"] == len(page["customers"])
+                # S3 invariants, in exact decimal arithmetic.
+                owed = Decimal(str(page["total_owed"]))
+                assert owed == Decimal(str(page["total_current"])) + Decimal(str(page["total_overdue"]))
+                assert owed == sum(Decimal(str(value)) for value in page["aging"].values())
+                assert owed == sum(Decimal(str(row["amount_owed"])) for row in customers)
+                # V2: the invoice with a status outside the vocabulary is named.
+                assert page["warnings"] == [
+                    "1 invoice(s) with an unrecognized status were left out of every total."
+                ]
+            assert [page["has_more"] for page in pages] == [True] * (len(pages) - 1) + [False]
+            assert sum(page["returned"] for page in pages) == expected["customer_count"]
+
+    await ledger.clear()
+    empty = await _call(invoicing_server, "receivables_summary", {})
+    assert empty["total_owed"] == 0 and empty["customers"] == [] and empty["warnings"] == []
+    assert empty["customer_count"] == empty["total_matching"] == 0
+    assert empty["has_more"] is False and empty["next_cursor"] is None
+
+
+@pytest.mark.integration
+async def test_summary_aging_bucket_boundaries(ledger):
+    today = date.today()
+    contact = await ledger.contact()
+    # Powers of two, so every bucket total identifies exactly its invoices.
+    amounts = {0: 1, 1: 2, 30: 4, 31: 8, 60: 16, 61: 32, 90: 64, 91: 128}
+    for days, amount in amounts.items():
+        await ledger.invoice(total=f"{amount}.00", due=today - timedelta(days=days), contact_id=contact)
+    await ledger.invoice(total="256.00", due=today + timedelta(days=1), contact_id=contact)
+
+    summary = await _call(invoicing_readonly_server, "receivables_summary", {})
+    assert summary["aging"] == {
+        "current": 1.0 + 256.0, "days_1_30": 2.0 + 4.0, "days_31_60": 8.0 + 16.0,
+        "days_61_90": 32.0 + 64.0, "days_over_90": 128.0,
+    }
+    assert summary["total_current"] == 257.0 and summary["total_overdue"] == 254.0
+    assert summary["customers"][0]["max_days_past_due"] == 91
+    assert summary["customers"][0]["amount_overdue"] == 254.0
+
+
+@pytest.mark.integration
+async def test_summary_totals_and_page_share_one_snapshot(ledger):
+    """A payment-sized write between the totals and the page must not make one
+    response disagree with itself."""
+    contact = await ledger.contact()
+    await ledger.invoice(total="100.00", contact_id=contact)
+    database = _db()
+    live = database._db_pool
+    written = []
+
+    async def write_once():
+        if not written:
+            written.append(await ledger.invoice(total="900.00", contact_id=await ledger.contact()))
+
+    class _WriteAfterTotals:
+        def __init__(self, inner):
+            self._inner = inner
+
+        async def fetchrow(self, query, *args):
+            row = await self._inner.fetchrow(query, *args)
+            if "total_owed" in query:
+                await write_once()
+            return row
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    class _InterleavingPool(database.DatabasePool):
+        @asynccontextmanager
+        async def transaction(self):
+            async with super().transaction() as conn:
+                yield _WriteAfterTotals(conn)
+
+        async def fetchrow(self, query, *args):
+            return await _WriteAfterTotals(super()).fetchrow(query, *args)
+
+    probe = _InterleavingPool()
+    probe._pool = live._pool
+    probe._initialized = True
+    database._db_pool = probe
+    try:
+        summary = await _call(invoicing_server, "receivables_summary", {})
+    finally:
+        database._db_pool = live
+    assert written, "the probe never ran; it must interleave with the summary"
+    assert summary["total_owed"] == 100.0 and summary["customer_count"] == 1
+    assert [row["amount_owed"] for row in summary["customers"]] == [100.0]
+    after = await _call(invoicing_server, "receivables_summary", {})
+    assert after["total_owed"] == 1000.0 and after["customer_count"] == 2
+
+
+def test_summary_cursor_admission_closes_the_class():
+    """Oracle (S4): a summary cursor is admitted only as base64url (padding
+    optional) of {v: 1, k: "receivables_summary", f: the fingerprint, key:
+    [a positive decimal in canonical text, a canonical UUID or "", a name that
+    is "" unless the UUID is]}, and then yields exactly that position."""
+    fingerprint = invoicing_server._query_fingerprint("receivables_summary", {})
+    other = invoicing_server._query_fingerprint("invoices", {})
+    contact = str(UUID(int=0xABCDEF))
+    values = {
+        True: (
+            ["150.00", contact, ""],
+            ["0.01", "", "Walk-in Office"],
+            ["99999.99", "", ""],
+        ),
+        False: (
+            ["0.00", contact, ""], ["-5.00", contact, ""], ["NaN", contact, ""],
+            ["Infinity", contact, ""], ["1e2", contact, ""], ["abc", contact, ""],
+            ["150.00", contact.upper(), ""], ["150.00", "not-a-uuid", ""],
+            ["150.00", contact, "Named Too"], [150, contact, ""],
+            ["150.00", None, ""], ["150.00", contact, None],
+            ["150.00", contact], ["150.00", contact, "", "extra"],
+            "position", None,
+        ),
+    }
+    families = {
+        "summary": ("receivables_summary", fingerprint),
+        "invoice_kind": ("invoices", fingerprint),
+        "other_query": ("receivables_summary", other),
+    }
+    containers = {
+        "base64url": lambda payload: _cursor_text(payload, padding=False),
+        "base64url_padded": lambda payload: _cursor_text(payload, padding=True),
+        "raw_json": lambda payload: json.dumps(payload),
+        "truncated": lambda payload: _cursor_text(payload, padding=False)[:-4],
+    }
+    mismatches = []
+    for (well_formed, keys), (family, (kind, bound)), (container, render) in itertools.product(
+        values.items(), families.items(), containers.items()
+    ):
+        for key in keys:
+            payload = {"v": 1, "k": kind, "f": bound, "key": key}
+            expected = None
+            if well_formed and family == "summary" and container.startswith("base64url"):
+                expected = (Decimal(key[0]), key[1], key[2])
+            try:
+                observed = invoicing_server._summary_cursor_position(render(payload), fingerprint)
+            except invoicing_server._InvalidCursor:
+                observed = None
+            if observed != expected:
+                mismatches.append((family, container, repr(key), observed))
+    assert mismatches == []
+
+
+@pytest.mark.integration
+async def test_summary_refuses_a_foreign_cursor(ledger):
+    for _ in range(3):
+        await ledger.invoice(contact_id=await ledger.contact())
+    invoices = await _call(invoicing_server, "list_invoices", {"limit": 1})
+    for server in (invoicing_server, invoicing_readonly_server):
+        refused = await _call(server, "receivables_summary", {"cursor": invoices["next_cursor"]})
+        assert refused["error_code"] == "invalid_argument" and "customers" not in refused
+        for limit in (0, 201, True):
+            with pytest.raises(ToolError):
+                await server.mcp.call_tool("receivables_summary", {"limit": limit})
+    direct = json.loads(await invoicing_server.receivables_summary(limit=0))
+    assert direct["error_code"] == "invalid_argument"
+
+
 # --- guard class closure: argument and cursor admission ----------------------------
 # docs/GUARD_CLASS_CLOSURE.md requirement 3: inputs generated from the grammar,
 # checked against an oracle derived from the contract (V1, L2, L5), not from
@@ -666,6 +956,8 @@ TOOL_FAMILIES = {
     "list_pending_drafts": {
         "contact_id": "contact_id", "limit": "draft_limit", "only_blocked": "include_test",
     },
+    # S4: the summary's limit follows the same 1-to-200 grammar as the drafts'.
+    "receivables_summary": {"limit": "draft_limit"},
 }
 SERVERS = (invoicing_server, invoicing_readonly_server, invoicing_draft_writer_server)
 

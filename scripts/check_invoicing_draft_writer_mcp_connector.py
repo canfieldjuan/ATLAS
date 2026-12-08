@@ -30,6 +30,7 @@ DENIED_TOOLS = {
     "list_services",
     "mark_void",
     "payment_history",
+    "receivables_summary",
     "record_payment",
     "search_invoices",
     "send_invoice",

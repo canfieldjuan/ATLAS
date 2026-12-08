@@ -176,7 +176,7 @@ def test_invoicing_readonly_server_count_includes_shared_registrations():
 
     readonly = auditor.MCP_DIR / "invoicing_readonly_server.py"
 
-    assert auditor.count_registered_tools(readonly) == 8
+    assert auditor.count_registered_tools(readonly) == 9
 
 def test_audit_claims_surfaces_unknown_server_header():
     auditor = load_auditor()
