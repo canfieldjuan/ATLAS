@@ -46,7 +46,8 @@ Max files: 10
    newest first, test drafts included, each with `is_test`, in one
    statement.
 2. `atlas_brain/mcp/invoicing_server.py`:
-   - `DraftListLimit` (1 to 200);
+   - `DraftListLimit` (1 to 200, refusing JSON true/false through part 2's
+     `_refuse_boolean`);
    - `list_pending_drafts` takes a typed `contact_id: UUID`, uses
      `_admit_arguments` and `_unknown_contact_json`, annotates every
      matching draft, and applies `only_blocked`;
@@ -94,6 +95,11 @@ Max files: 10
     server's functions. Settled by
     `test_invoicing_readonly_mcp_publishes_full_server_invoice_read_tools`
     and `test_invoicing_draft_writer_publishes_full_server_read_tools`.
+  - **Guard class closure.** Part 2's
+    `test_argument_admission_closes_the_class` now also generates the drafts
+    family (`contact_id`, a 1 to 200 `limit` grammar, `only_blocked`), on
+    every server that publishes the tool, write, read-only and draft writer.
+    Removing the boolean refusal from `DraftListLimit` fails it.
   - **Mutation runs.** Each mutant fails its test:
     - test drafts hidden;
     - `total_matching` set to the page;
@@ -102,7 +108,8 @@ Max files: 10
     - the contact filter ignored;
     - the summary counted over the page;
     - the unknown-contact check skipped;
-    - admission skipped.
+    - admission skipped;
+    - the draft limit admitting booleans.
 - Reachability: every drafts test goes through `mcp.call_tool`, on both
   servers for criterion 6.
 - Affected surfaces: the `list_pending_drafts` response and schema on all
