@@ -116,7 +116,7 @@ LineItemNumber = Annotated[
 
 
 class InvoiceLineItemInput(BaseModel):
-    """One invoice line as create_invoice and update_invoice accept it.
+    """One invoice line, as the tools that create or edit an invoice accept it.
 
     Only the fields the repository, PDF and email read for totals and dates
     are typed. Any other key (kind, flat_fee, discount, rate, ...) is kept
@@ -1708,6 +1708,25 @@ async def list_services(
     List customer service agreements (recurring work and its rate), not
     invoices: use list_invoices or search_invoices for invoices.
 
+    The two service dates are the monthly invoice run's record, not proof
+    of an invoice. The run on the 1st of each month bills the month before.
+      last_invoiced_at -- the last day of the most recent month the run
+        recorded as billed for this service; null if it has recorded none.
+      next_invoice_date -- the first day of the month after that, the next
+        month the run would bill. When every finished month was billed and
+        recorded, it is the first day of the current month.
+    A month the run skips moves neither date. A Per Hour or Per Visit
+    service is billed only for months with matching calendar events, and
+    the run skips a service with auto_invoice off or not active, and a
+    month already invoiced another way. The run can also create a month's
+    invoice and then fail to record it, and a rerun does not repair the
+    dates.
+    So a next_invoice_date before the first day of the current month, or a
+    null last_invoiced_at, says only that the run recorded no billing for
+    some finished month. Whether that month was invoiced is answered by the
+    customer's invoices (search_invoices with the service's contact_id),
+    never by these dates alone.
+
     contact_id: filter by CRM contact UUID
     status: filter by status (active, paused, cancelled). Default: active only.
     """
@@ -1737,7 +1756,8 @@ async def list_services(
 async def get_service(service_id: str) -> str:
     """
     Get one customer service agreement by its UUID, as returned by
-    list_services. For an invoice, use get_invoice.
+    list_services. Its fields mean what list_services says, including
+    last_invoiced_at and next_invoice_date. For an invoice, use get_invoice.
     """
     if not _is_uuid(service_id):
         return json.dumps({"found": False, "error": "Invalid UUID"})
@@ -1974,14 +1994,15 @@ async def list_pending_drafts(
     limit: DraftListLimit = 100,
 ) -> str:
     """
-    List draft invoices, newest first, with the review flags approve_and_send
-    applies. Drafts are not owed yet.
+    List draft invoices, newest first, with the review flags each draft
+    carries before it is sent. Drafts are not owed yet.
 
     Each draft carries two lists:
-      blockers -- approve_and_send will refuse to mail (needs_hours, no_email)
-      warnings -- mailable but worth a glance (subtotal_zero, no_contact_id)
-    Test drafts are listed too, flagged is_test, because approve_and_send
-    would mail them.
+      blockers -- what stops the draft from being sent (needs_hours, no_email)
+      warnings -- it can be sent but is worth a glance (subtotal_zero,
+        no_contact_id)
+    Test drafts are listed too, flagged is_test, because sending would mail
+    them.
 
     contact_id: the customer's CRM UUID. only_blocked: only drafts with at
     least one blocker. summary and total_matching cover every matching draft;

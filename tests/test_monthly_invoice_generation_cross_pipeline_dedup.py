@@ -7,10 +7,14 @@ this proves only that run() calls get_by_contact_and_period per bundle and
 skips-without-creating on a hit, not the SQL/index behavior itself -- that is
 proven separately, against a real database, in
 tests/test_invoice_repository.py::test_real_postgres_billing_period_dedup_scoping_and_void_exclusion.
+
+The same harness proves which months the run records on a service's dates
+(test_skipped_month_leaves_service_dates_unchanged, contract D5).
 """
 
 from __future__ import annotations
 
+from datetime import date
 from uuid import UUID, uuid4
 
 import pytest
@@ -30,10 +34,17 @@ class _FakeServiceRepo:
     def __init__(self, services):
         self._services = services
         self.list_active_calls = 0
+        self.mark_invoiced_calls: list[tuple] = []
+        self.mark_invoiced_error: Exception | None = None
 
     async def list_active(self, auto_invoice_only=True):
         self.list_active_calls += 1
         return self._services
+
+    async def mark_invoiced(self, service_id, invoiced_date, next_date=None):
+        self.mark_invoiced_calls.append((service_id, invoiced_date, next_date))
+        if self.mark_invoiced_error is not None:
+            raise self.mark_invoiced_error
 
 
 class _FakeInvoiceRepo:
@@ -42,11 +53,14 @@ class _FakeInvoiceRepo:
         cross_pipeline_hits,
         *,
         raises_for: frozenset[str] = frozenset(),
+        create_raises_for: frozenset[str] = frozenset(),
         recurring_ready: bool = True,
         recurring_ready_error: Exception | None = None,
     ):
         self._cross_pipeline_hits = cross_pipeline_hits
         self._raises_for = raises_for
+        self._create_raises_for = create_raises_for
+        self._created_by_source_ref: dict[str, dict] = {}
         self._recurring_ready = recurring_ready
         self._recurring_ready_error = recurring_ready_error
         self.recurring_dedup_ready_calls = 0
@@ -60,7 +74,7 @@ class _FakeInvoiceRepo:
         return self._recurring_ready
 
     async def get_by_source_ref(self, source_ref):
-        return None
+        return self._created_by_source_ref.get(source_ref)
 
     async def get_by_contact_and_period(self, contact_id, billing_period):
         key = (str(contact_id), billing_period)
@@ -70,12 +84,16 @@ class _FakeInvoiceRepo:
         return self._cross_pipeline_hits.get(key)
 
     async def create(self, **kwargs):
+        if str(kwargs["contact_id"]) in self._create_raises_for:
+            raise RuntimeError("insert failed")
         self.create_calls.append(kwargs)
-        return {
+        invoice = {
             "id": uuid4(),
             "invoice_number": f"INV-TEST-{len(self.create_calls)}",
             "total_amount": 100.0,
         }
+        self._created_by_source_ref[kwargs["source_ref"]] = invoice
+        return invoice
 
 
 def _per_month_service(*, contact_id: UUID, name: str, keyword: str) -> dict:
@@ -387,3 +405,99 @@ async def test_legacy_writer_bills_to_the_billing_address_when_set(
         "114 W Washington Ave, Effingham, IL 62401"
     )
     assert by_contact[plain_contact]["customer_address"] == "9 Home St"
+
+
+# --- contract D5: the service dates are the run's record, not proof of an invoice
+
+PERIOD = "2026-04"
+# What the run writes for April: its last day, and the first day of May.
+APRIL_RECORDED = (date(2026, 4, 30), date(2026, 5, 1))
+
+
+def _per_visit_service(*, contact_id: UUID, name: str, keyword: str) -> dict:
+    return {**_per_month_service(contact_id=contact_id, name=name, keyword=keyword),
+            "rate_label": "Per Visit"}
+
+
+def _per_visit_service_without_events():
+    """One customer, two services, no calendar events. The Per Month service
+    bills; the Per Visit one has nothing to bill. Sharing the customer keeps
+    the Per Visit service out of the empty-bundle skip, so only the
+    no-events skip stands between it and the date writer."""
+    customer = uuid4()
+    monthly = _per_month_service(contact_id=customer, name="Office Cleaning", keyword="Both Co")
+    per_visit = _per_visit_service(contact_id=customer, name="Window Washing", keyword="Both Co Glass")
+    return [monthly, per_visit], _FakeInvoiceRepo({}), per_visit, [monthly]
+
+
+def _month_invoiced_another_way():
+    invoiced, fresh = uuid4(), uuid4()
+    skipped = _per_month_service(contact_id=invoiced, name="Office Cleaning", keyword="Invoiced Co")
+    billed = _per_month_service(contact_id=fresh, name="Office Cleaning", keyword="Fresh Co")
+    repo = _FakeInvoiceRepo({
+        (str(invoiced), PERIOD): {"source": "eom_commercial_billing", "invoice_number": "INV-TEST-0099"},
+    })
+    return [skipped, billed], repo, skipped, [billed]
+
+
+def _invoice_create_fails():
+    """The billed customer comes first: with the skip removed, the failed
+    customer's services would be recorded against the invoice before it."""
+    fine, failing = uuid4(), uuid4()
+    billed = _per_month_service(contact_id=fine, name="Office Cleaning", keyword="Fine Co")
+    skipped = _per_month_service(contact_id=failing, name="Office Cleaning", keyword="Failing Co")
+    repo = _FakeInvoiceRepo({}, create_raises_for=frozenset({str(failing)}))
+    return [billed, skipped], repo, skipped, [billed]
+
+
+@pytest.mark.asyncio
+async def test_skipped_month_leaves_service_dates_unchanged(
+    monkeypatch: pytest.MonkeyPatch, tmp_path,
+):
+    """Criterion 18. Each skip path leaves the skipped service out of
+    mark_invoiced, while a service billed in the same run has its dates
+    moved to April (the control). Then the unrecorded path: the invoice is
+    created, recording its dates fails, and a rerun skips the invoice
+    without recording them."""
+    from atlas_brain.autonomous.tasks.monthly_invoice_generation import run
+
+    for scenario in (
+        _per_visit_service_without_events,
+        _month_invoiced_another_way,
+        _invoice_create_fails,
+    ):
+        services, inv_repo, skipped, billed = scenario()
+        svc_repo = _patch_run_dependencies(
+            monkeypatch, tmp_path, services=services, fake_inv_repo=inv_repo,
+        )
+
+        result = await run(_scheduled_task(PERIOD))
+
+        assert result["invoices_created"] == 1, scenario.__name__
+        assert svc_repo.mark_invoiced_calls == [
+            (svc["id"], *APRIL_RECORDED) for svc in billed
+        ], scenario.__name__
+        assert skipped["id"] not in {call[0] for call in svc_repo.mark_invoiced_calls}
+
+    # The unrecorded path.
+    service = _per_month_service(contact_id=uuid4(), name="Office Cleaning", keyword="Unrecorded Co")
+    inv_repo = _FakeInvoiceRepo({})
+    svc_repo = _patch_run_dependencies(
+        monkeypatch, tmp_path, services=[service], fake_inv_repo=inv_repo,
+    )
+    svc_repo.mark_invoiced_error = RuntimeError("database went away")
+
+    first = await run(_scheduled_task(PERIOD))
+
+    assert first["invoices_created"] == 1
+    assert len(inv_repo.create_calls) == 1
+    assert svc_repo.mark_invoiced_calls == [(service["id"], *APRIL_RECORDED)]
+
+    # The rerun could record the dates now; it never tries.
+    svc_repo.mark_invoiced_error = None
+    rerun = await run(_scheduled_task(PERIOD))
+
+    assert rerun["invoices_created"] == 0
+    assert rerun["invoices_skipped_dedup"] == 1
+    assert len(inv_repo.create_calls) == 1
+    assert len(svc_repo.mark_invoiced_calls) == 1
