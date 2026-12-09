@@ -131,3 +131,28 @@ def test_pre_push_audit_workflow_enrolls_portable_watcher_tests() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
 
     assert text.count("tests/test_watch_owned_pr.py") == 2
+
+
+def test_pre_push_audit_workflow_installs_the_app_mcp_pin_for_the_eval_harness() -> None:
+    """tests/test_eval_local_mcp_models.py drives the real MCP client, so both
+    tooling-test steps must install mcp, at the version requirements.txt pins."""
+    import yaml
+
+    requirements = (WORKFLOW.parents[2] / "requirements.txt").read_text(encoding="utf-8")
+    pins = [line for line in requirements.splitlines() if line.startswith("mcp==")]
+    assert len(pins) == 1
+
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    steps = [
+        step
+        for job in workflow["jobs"].values()
+        for step in job["steps"]
+        if step.get("name") == "PR-review tooling unit tests"
+    ]
+    assert len(steps) == 2
+    for step in steps:
+        run = step["run"]
+        assert "tests/test_eval_local_mcp_models.py" in run
+        assert "mcp_pin=\"$(grep -E '^mcp==' requirements.txt)\"" in run
+        install = next(line for line in run.splitlines() if "pip install" in line)
+        assert install.rstrip().endswith('"$mcp_pin"')
