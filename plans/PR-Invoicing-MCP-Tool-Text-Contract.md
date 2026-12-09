@@ -43,10 +43,15 @@ Each root cause was checked against main (a798b1964).
    - Both are `DATE` columns
      (`atlas_brain/storage/migrations/048_customer_services.sql:24-25`).
    - The only writer is the monthly invoice run
-     (`atlas_brain/autonomous/tasks/monthly_invoice_generation.py:533-541`,
+     (`atlas_brain/autonomous/tasks/monthly_invoice_generation.py:533-542`,
      through `customer_service.py:259`). After the run creates a month's
      invoice for a service, `last_invoiced_at` becomes the last day of that
      month and `next_invoice_date` the first day of the next.
+   - That update can fail after the invoice exists. The run logs the failure
+     and moves on (`:541-542`). A rerun finds the invoice by its source
+     reference and skips it (`:349-359`) without repairing the dates. (Added
+     from Codex review of this PR.) So the dates record what the run
+     recorded, not what was invoiced.
    - No code decides anything from `next_invoice_date`. On the 1st, the run
      bills the previous calendar month for every active auto-invoice service
      (`:169`), whatever that date says.
@@ -105,21 +110,27 @@ this document and #2575 as the accepted contract.
       them.
 - **D5. The service dates say what they mean.** `list_services`'
   description states, at minimum:
-  - `last_invoiced_at`: the last day of the month that the monthly invoice
-    run most recently billed for this service. It is null if the run has
-    never billed the service.
+  - `last_invoiced_at`: the last day of the most recent month the monthly
+    invoice run recorded as billed for this service. It is null if the run
+    has recorded none.
   - `next_invoice_date`: the first day of the month after that, which is the
-    next month to bill. The run on the 1st of each month bills the month
-    before it. So a service that has been billed for every finished month
-    has `next_invoice_date` on the first day of the current month.
-  - A Per Hour or Per Visit service is billed only for months with matching
-    calendar events. A month without them is not billed, and neither date
-    moves.
-  - A `next_invoice_date` earlier than the first day of the current month
-    means the run did not bill at least one finished month. Examples: no
-    matching events, `auto_invoice` off, the service not active, or the
-    month invoiced another way. Check that customer's invoices before
-    calling the month unbilled.
+    next month the run would bill. The run on the 1st of each month bills
+    the month before it. So when every finished month was billed and
+    recorded, `next_invoice_date` is the first day of the current month.
+  - The dates are the run's record, not proof of an invoice:
+    - a Per Hour or Per Visit service is billed only for months with
+      matching calendar events, and a month without them moves neither
+      date;
+    - a month the run skips for another reason (`auto_invoice` off, the
+      service not active, the month invoiced another way) moves neither
+      date;
+    - the run can create a month's invoice and then fail to record it, and
+      a rerun does not repair the dates.
+  - So a `next_invoice_date` earlier than the first day of the current
+    month, or a null `last_invoiced_at`, says only that the run recorded no
+    billing for some finished month. Whether that month was invoiced is
+    answered by the customer's invoices (`search_invoices` with the
+    service's `contact_id`), never by these dates alone.
   - `get_service`'s description says that its fields mean what
     `list_services` says.
 
@@ -159,6 +170,12 @@ each criterion able to settle it?
         way, and an invoice that fails to create. Each time it asserts that
         the service is never passed to `mark_invoiced`. Removing any one
         skip's early exit fails it (mutation run, one per path, restored).
+      - The same test covers the unrecorded path. `mark_invoiced` raises
+        after the invoice is created, and the run still reports the invoice
+        created. A rerun for the same month skips the existing invoice and
+        does not call `mark_invoiced`. This is the behavior D5's "not proof
+        of an invoice" describes. A later writer fix that repairs the dates
+        must update D5 and this case together.
 - Reachability: criterion 17 reads the published tools and instructions
   through FastMCP, as a client sees them. Criterion 18's text check does
   the same.
@@ -225,11 +242,14 @@ The implementation slice:
   as the review suggested. It would add a new field or tool, which is a
   product decision for the operator. D5 gives a model what it needs to spot
   such a service from today's fields.
-- **`mark_invoiced` overwrites the dates unconditionally**
-  (`customer_service.py:259`). A run for an older month that was never
-  billed (the `billing_month` override) would move both dates backward.
-  This fix belongs in the writer, as a separate slice. D5 describes the
-  dates as written ("most recently billed by the run").
+- **The dates' writer.**
+  - `mark_invoiced` overwrites the dates unconditionally
+    (`customer_service.py:259`). A run for an older month that was never
+    billed (the `billing_month` override) would move both dates backward.
+  - A failed date update is never repaired: a rerun skips the existing
+    invoice (`monthly_invoice_generation.py:349-359`).
+  - Both fixes belong in the writer, as a separate slice. D5 describes the
+    dates as the run records them today.
 - The implementation, after acceptance.
 
 Parked hardening: none.
@@ -246,5 +266,5 @@ Parked hardening: none.
 
 | File | LOC |
 |---|---:|
-| `plans/PR-Invoicing-MCP-Tool-Text-Contract.md` | 250 |
-| **Total** | **250** |
+| `plans/PR-Invoicing-MCP-Tool-Text-Contract.md` | 270 |
+| **Total** | **270** |
