@@ -32,7 +32,7 @@ on the eval file; with `mcp==1.28.1` added, 103 passed.
 
 ## Scope (this PR)
 
-Ownership lane: invoicing/mcp-small-model
+Ownership lane: dev-workflow/process-gate-enrollment
 Slice phase: Workflow/process
 
 1. Both `PR-review tooling unit tests` steps read the `mcp==` pin from
