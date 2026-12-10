@@ -15,6 +15,7 @@ import importlib
 import itertools
 import json
 import os
+import re
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -1140,8 +1141,13 @@ D2_PHRASES = {
     "list_pending_drafts": ("Drafts are not owed yet", "has_more"),
     "customer_balance": ("receivables_summary",),
     "payment_history": ("customer_balance", "receivables_summary"),
-    "list_services": ("not invoices",),
-    "get_service": ("get_invoice",),
+    "list_services": (
+        "not invoices",
+        "last_invoiced_at",
+        "next_invoice_date",
+        "first day of the current month",
+    ),
+    "get_service": ("get_invoice", "list_services"),
 }
 D3_RULE = (
     "For any question about what is owed, call receivables_summary first. "
@@ -1160,6 +1166,90 @@ def test_read_tool_descriptions_route():
             for phrase in phrases:
                 assert phrase in description, (server.__name__, name, phrase)
         assert D3_RULE in server.mcp.instructions, server.__name__
+
+
+_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _strings(node):
+    """Every string in a dumped object: keys and values, at any depth."""
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, dict):
+        for key, value in node.items():
+            yield from _strings(key)
+            yield from _strings(value)
+    elif isinstance(node, (list, tuple)):
+        for value in node:
+            yield from _strings(value)
+
+
+async def _published_surface(server) -> list[tuple[str, str]]:
+    """What a client reads from a server, labelled by where it reads it: the
+    instructions, and every string in each tool, prompt, resource and
+    resource template FastMCP lists."""
+    mcp = server.mcp
+    surface = [("instructions", mcp.instructions or "")]
+    listed = (
+        ("tool", await mcp.list_tools()),
+        ("prompt", await mcp.list_prompts()),
+        ("resource", await mcp.list_resources()),
+        ("resource template", await mcp.list_resource_templates()),
+    )
+    for kind, items in listed:
+        for item in items:
+            dumped = item.model_dump(mode="json")
+            label = f"{kind} {dumped.get('name') or dumped.get('uri')}"
+            surface.extend((label, text) for text in _strings(dumped))
+    return surface
+
+
+def _mentions(surface: list[tuple[str, str]], tools: set[str]) -> set[tuple[str, str]]:
+    """Each (where, tool) a surface names. A name inside a longer identifier
+    is not a mention: texts split into whole identifiers."""
+    return {
+        (where, name)
+        for where, text in surface
+        for name in set(_IDENTIFIER.findall(text)) & tools
+    }
+
+
+async def test_published_text_names_only_its_own_tools():
+    """Criterion 17 (D4, A1). A tool name in anything a server publishes is a
+    tool that server registers. The names checked are the three servers'
+    tools, derived here, so a tool added later is covered."""
+    servers = (invoicing_server, invoicing_readonly_server, invoicing_draft_writer_server)
+    registered = {server: {tool.name for tool in await server.mcp.list_tools()} for server in servers}
+    every_tool = set().union(*registered.values())
+    assert all(registered.values())
+
+    def foreign(server, surface):
+        return sorted(
+            (where, name) for where, name in _mentions(surface, every_tool)
+            if name not in registered[server]
+        )
+
+    surfaces = {server: await _published_surface(server) for server in servers}
+    assert [(server.__name__, foreign(server, surfaces[server])) for server in servers] == [
+        (server.__name__, []) for server in servers
+    ]
+
+    # Positive control: the scan sees one tool naming another. Both servers
+    # that publish receivables_summary register list_pending_drafts.
+    for server in (invoicing_server, invoicing_readonly_server):
+        assert ("tool receivables_summary", "list_pending_drafts") in _mentions(
+            surfaces[server], every_tool
+        )
+
+    # Near-miss control, on the same path: the read-only server does not
+    # register approve_and_send. Its bare name is a violation there; inside
+    # a longer identifier it is not a mention.
+    readonly = invoicing_readonly_server
+    assert "approve_and_send" not in registered[readonly]
+    assert foreign(readonly, [("probe", "then call approve_and_send.")]) == [
+        ("probe", "approve_and_send")
+    ]
+    assert foreign(readonly, [("probe", "approve_and_send_extra or reapprove_and_send")]) == []
 
 
 # --- guard class closure: argument and cursor admission ----------------------------

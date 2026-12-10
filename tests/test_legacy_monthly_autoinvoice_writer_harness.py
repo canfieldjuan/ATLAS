@@ -623,3 +623,192 @@ async def test_isolated_writer_schema_is_dropped_after_context_failure() -> None
 
     assert schema is not None
     assert not await _schema_exists(database_url, schema)
+
+
+# --- contract D5, criterion 18: the service dates are the run's record, not
+# proof of an invoice. Every service starts with March recorded, as last
+# month's run leaves it; an April invoice records 04-30 and 05-01.
+
+_MARCH_RECORDED = (date(2026, 3, 31), date(2026, 4, 1))
+_APRIL_RECORDED = (date(2026, 4, 30), date(2026, 5, 1))
+
+# The failures are the database's own: a trigger refuses the write, so the
+# real repository raises as it would on a real failure.
+_REFUSE_WRITE = """
+CREATE FUNCTION refuse_write() RETURNS trigger LANGUAGE plpgsql
+AS $$ BEGIN RAISE EXCEPTION 'harness refused this write'; END $$
+"""
+_REFUSE_INVOICE = """
+CREATE TRIGGER refuse_invoice BEFORE INSERT ON invoices FOR EACH ROW
+WHEN (NEW.invoice_for LIKE 'Refused %') EXECUTE FUNCTION refuse_write()
+"""
+_REFUSE_DATES = """
+CREATE TRIGGER refuse_dates BEFORE UPDATE ON customer_services FOR EACH ROW
+EXECUTE FUNCTION refuse_write()
+"""
+
+
+def _arm_review_mode_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The run in review mode, with no calendar events and no delivery."""
+    from atlas_brain.config import settings
+    from atlas_brain.services import (
+        calendar_provider,
+        crm_provider,
+        email_provider,
+        invoice_pdf,
+    )
+
+    def forbidden_email_provider() -> None:
+        raise AssertionError("review-mode writer attempted to construct an email provider")
+
+    monkeypatch.setattr(calendar_provider, "get_calendar_provider", lambda: _HarnessCalendar([]))
+    monkeypatch.setattr(crm_provider, "get_crm_provider", _HarnessCRM)
+    monkeypatch.setattr(invoice_pdf, "render_invoice_pdf", lambda invoice: b"%PDF-harness")
+    monkeypatch.setattr(email_provider, "get_email_provider", forbidden_email_provider)
+    for name, value in (
+        ("enabled", True),
+        ("auto_invoice_enabled", True),
+        ("auto_invoice_review_mode", True),
+        ("auto_invoice_save_path", str(tmp_path)),
+    ):
+        monkeypatch.setattr(settings.invoicing, name, value)
+
+
+@asynccontextmanager
+async def _dates_schema() -> AsyncIterator[_WriterHarnessDatabase]:
+    """One disposable schema, the real repositories bound to it."""
+    async with _writer_harness_database() as harness:
+        await harness.conn.execute(_REFUSE_WRITE)
+        with _bind_harness_database_pool(harness.pool):
+            yield harness
+
+
+async def _customer(harness: _WriterHarnessDatabase) -> Any:
+    contact_id = uuid4()
+    await harness.conn.execute("INSERT INTO contacts (id) VALUES ($1)", contact_id)
+    return contact_id
+
+
+async def _service(
+    harness: _WriterHarnessDatabase, contact_id: Any, name: str, rate_label: str = "Per Month"
+) -> Any:
+    from atlas_brain.storage.repositories.customer_service import (
+        CustomerServiceRepository,
+    )
+
+    service = await CustomerServiceRepository().create(
+        contact_id=contact_id,
+        service_name=name,
+        rate=100.0,
+        calendar_keyword=name,
+        rate_label=rate_label,
+        auto_invoice=True,
+    )
+    await harness.conn.execute(
+        "UPDATE customer_services SET last_invoiced_at = $2, next_invoice_date = $3 WHERE id = $1",
+        service["id"],
+        *_MARCH_RECORDED,
+    )
+    return service["id"]
+
+
+async def _recorded(harness: _WriterHarnessDatabase, service_id: Any) -> tuple:
+    row = await harness.conn.fetchrow(
+        "SELECT last_invoiced_at, next_invoice_date FROM customer_services WHERE id = $1",
+        service_id,
+    )
+    return (row["last_invoiced_at"], row["next_invoice_date"])
+
+
+def _skips(result: dict) -> tuple[int, int, int]:
+    """(no events, already invoiced, failed to create), as the run reports them."""
+    failed = sum("error" in detail for detail in result["details"])
+    return (result["invoices_skipped_no_events"], result["invoices_skipped_dedup"], failed)
+
+
+async def _no_matching_events(harness: _WriterHarnessDatabase):
+    """The Per Visit service shares its customer with a billed Per Month one,
+    so the customer's bundle is not empty and only the no-events skip stands
+    between it and the date writer."""
+    customer = await _customer(harness)
+    billed = await _service(harness, customer, "Office Cleaning")
+    skipped = await _service(harness, customer, "Window Washing", "Per Visit")
+    return billed, skipped, (1, 0, 0)
+
+
+async def _month_invoiced_another_way(harness: _WriterHarnessDatabase):
+    from atlas_brain.storage.repositories.invoice import InvoiceRepository
+
+    billed = await _service(harness, await _customer(harness), "Office Cleaning")
+    invoiced = await _customer(harness)
+    skipped = await _service(harness, invoiced, "Office Cleaning")
+    await InvoiceRepository().create(
+        customer_name="Other Pipeline Customer",
+        due_date=date(2026, 5, 31),
+        line_items=[{"description": "April cleaning", "quantity": 1, "unit_price": 100.0}],
+        contact_id=invoiced,
+        source="eom_commercial_billing",
+        billing_period=date(2026, 4, 1),
+    )
+    return billed, skipped, (0, 1, 0)
+
+
+async def _invoice_create_fails(harness: _WriterHarnessDatabase):
+    """The billed customer comes first: with the skip removed, the refused
+    customer's service would be recorded against the invoice before it."""
+    billed = await _service(harness, await _customer(harness), "Office Cleaning")
+    skipped = await _service(harness, await _customer(harness), "Refused Cleaning")
+    await harness.conn.execute(_REFUSE_INVOICE)
+    return billed, skipped, (0, 0, 1)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_skipped_month_leaves_service_dates_unchanged(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Criterion 18. Each skip path runs April in its own schema with a billed
+    control: the control's dates move to April, the skipped service's stay at
+    March, and the run reports that skip. Then the unrecorded path: the
+    invoice is created, the date update fails, and a rerun skips the invoice
+    without recording the dates, though the update now succeeds."""
+    from atlas_brain.autonomous.tasks.monthly_invoice_generation import run
+    from atlas_brain.storage.repositories.customer_service import (
+        CustomerServiceRepository,
+    )
+
+    _require_writer_harness_database_url()
+    _arm_review_mode_run(monkeypatch, tmp_path)
+
+    for scenario in (_no_matching_events, _month_invoiced_another_way, _invoice_create_fails):
+        async with _dates_schema() as harness:
+            billed, skipped, skips = await scenario(harness)
+
+            result = await run(_scheduled_monthly_task())
+
+            assert result["invoices_created"] == 1, scenario.__name__
+            assert _skips(result) == skips, scenario.__name__
+            assert await _recorded(harness, billed) == _APRIL_RECORDED, scenario.__name__
+            assert await _recorded(harness, skipped) == _MARCH_RECORDED, scenario.__name__
+
+    # The unrecorded path.
+    async with _dates_schema() as harness:
+        service = await _service(harness, await _customer(harness), "Office Cleaning")
+        await harness.conn.execute(_REFUSE_DATES)
+
+        first = await run(_scheduled_monthly_task())
+
+        assert first["invoices_created"] == 1
+        assert await _recorded(harness, service) == _MARCH_RECORDED
+
+        await harness.conn.execute("DROP TRIGGER refuse_dates ON customer_services")
+        rerun = await run(_scheduled_monthly_task())
+
+        assert rerun["invoices_created"] == 0
+        assert _skips(rerun) == (0, 1, 0)
+        assert await harness.conn.fetchval("SELECT COUNT(*) FROM invoices") == 1
+        assert await _recorded(harness, service) == _MARCH_RECORDED
+
+        # Control: the update the rerun did not make now succeeds.
+        await CustomerServiceRepository().mark_invoiced(service, *_APRIL_RECORDED)
+        assert await _recorded(harness, service) == _APRIL_RECORDED
