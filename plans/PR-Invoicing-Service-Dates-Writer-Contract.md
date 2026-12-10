@@ -180,7 +180,8 @@ each criterion able to settle it?
     does not repair" no longer appears on either server.
   - **19, W1.**
     - From null, recording April sets 04-30 and 05-01.
-    - Recording March after April changes nothing, `updated_at` included.
+    - Recording April again, then March, changes nothing, `updated_at`
+      included.
     - December sets 12-31 and January 1 of the next year. February 2028
       sets 02-29 and 03-01.
     - Concurrency: another transaction holds the row and records April. The
@@ -188,15 +189,18 @@ each criterion able to settle it?
       Reversed (March held, April waiting), the result is April.
     - Mutations, run and restored: an unconditional UPDATE fails the March
       and concurrency cases. Dropping the null branch fails the from-null
-      case. Using `<=` fails the `updated_at` case.
+      case. Using `<=` fails the second April case: an equal month passes
+      `<=`, so only that case tells the two apart.
   - **20, W2.**
-    - The harness's PDF renderer reads the service row when the run calls
-      it, and must see April already recorded.
+    - The harness's PDF renderer stops the run when called, as a crash in
+      the PDF step would. The invoice exists and April is already recorded.
+      (The renderer is synchronous, so it cannot read the database inside
+      the running event loop; stopping the run there shows the same order.)
     - With the date update refused, the invoice still exists, the run
       reports it created, the dates stay at March, and the result lists the
       service's failed record.
-    - Mutation: moving the record back after the send fails the renderer
-      check.
+    - Mutation: moving the record back after the send fails the stopped
+      run's check.
   - **21, W3.**
     - After criterion 20's refused record, the trigger is dropped and the
       month rerun. No new invoice appears, the dates are April, and the run
@@ -335,5 +339,5 @@ Parked hardening: none.
 
 | File | LOC |
 |---|---:|
-| `plans/PR-Invoicing-Service-Dates-Writer-Contract.md` | 339 |
-| **Total** | **339** |
+| `plans/PR-Invoicing-Service-Dates-Writer-Contract.md` | 343 |
+| **Total** | **343** |
