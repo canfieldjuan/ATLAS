@@ -1146,6 +1146,7 @@ D2_PHRASES = {
         "last_invoiced_at",
         "next_invoice_date",
         "first day of the current month",
+        "never move backward",
     ),
     "get_service": ("get_invoice", "list_services"),
 }
@@ -1166,6 +1167,15 @@ def test_read_tool_descriptions_route():
             for phrase in phrases:
                 assert phrase in description, (server.__name__, name, phrase)
         assert D3_RULE in server.mcp.instructions, server.__name__
+
+
+def test_list_services_no_longer_says_a_rerun_cannot_repair():
+    """Criterion 18, amended with W3: a rerun records the month for the run's
+    own invoice, so neither server may still say it does not."""
+    for server in (invoicing_server, invoicing_readonly_server):
+        description = " ".join(_published(server)["list_services"].description.split())
+        assert "rerun does not repair" not in description, server.__name__
+        assert "a rerun of that month" in description, server.__name__
 
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
