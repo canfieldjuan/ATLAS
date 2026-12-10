@@ -1204,30 +1204,52 @@ async def _published_surface(server) -> list[tuple[str, str]]:
     return surface
 
 
+def _mentions(surface: list[tuple[str, str]], tools: set[str]) -> set[tuple[str, str]]:
+    """Each (where, tool) a surface names. A name inside a longer identifier
+    is not a mention: texts split into whole identifiers."""
+    return {
+        (where, name)
+        for where, text in surface
+        for name in set(_IDENTIFIER.findall(text)) & tools
+    }
+
+
 async def test_published_text_names_only_its_own_tools():
     """Criterion 17 (D4, A1). A tool name in anything a server publishes is a
     tool that server registers. The names checked are the three servers'
-    tools, derived here, so a tool added later is covered. A name inside a
-    longer identifier is not a mention: texts split into whole identifiers."""
+    tools, derived here, so a tool added later is covered."""
     servers = (invoicing_server, invoicing_readonly_server, invoicing_draft_writer_server)
     registered = {server: {tool.name for tool in await server.mcp.list_tools()} for server in servers}
     every_tool = set().union(*registered.values())
     assert all(registered.values())
 
-    violations = []
-    mentions = {server: set() for server in servers}
-    for server in servers:
-        for where, text in await _published_surface(server):
-            named = set(_IDENTIFIER.findall(text)) & every_tool
-            mentions[server].update((where, name) for name in named)
-            for name in sorted(named - registered[server]):
-                violations.append((server.__name__, where, name))
-    assert violations == []
+    def foreign(server, surface):
+        return sorted(
+            (where, name) for where, name in _mentions(surface, every_tool)
+            if name not in registered[server]
+        )
+
+    surfaces = {server: await _published_surface(server) for server in servers}
+    assert [(server.__name__, foreign(server, surfaces[server])) for server in servers] == [
+        (server.__name__, []) for server in servers
+    ]
 
     # Positive control: the scan sees one tool naming another. Both servers
     # that publish receivables_summary register list_pending_drafts.
     for server in (invoicing_server, invoicing_readonly_server):
-        assert ("tool receivables_summary", "list_pending_drafts") in mentions[server]
+        assert ("tool receivables_summary", "list_pending_drafts") in _mentions(
+            surfaces[server], every_tool
+        )
+
+    # Near-miss control, on the same path: the read-only server does not
+    # register approve_and_send. Its bare name is a violation there; inside
+    # a longer identifier it is not a mention.
+    readonly = invoicing_readonly_server
+    assert "approve_and_send" not in registered[readonly]
+    assert foreign(readonly, [("probe", "then call approve_and_send.")]) == [
+        ("probe", "approve_and_send")
+    ]
+    assert foreign(readonly, [("probe", "approve_and_send_extra or reapprove_and_send")]) == []
 
 
 # --- guard class closure: argument and cursor admission ----------------------------
