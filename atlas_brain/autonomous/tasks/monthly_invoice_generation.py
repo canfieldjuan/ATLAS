@@ -198,6 +198,8 @@ async def run(task: ScheduledTask) -> dict:
         "keyword_collisions": [],
         "total_amount": 0.0,
         "details": [],
+        "create_failed_details": [],
+        "dates_not_recorded_details": [],
     }
 
     # -- Phase 1a: Assign each calendar event to exactly one service ----------
@@ -341,6 +343,8 @@ async def run(task: ScheduledTask) -> dict:
 
     # -- Phase 2: Create one invoice per customer bundle --------------------
 
+    billed_month = date(period_year, period_month, 1)
+
     for contact_id, bundle in customer_bundles.items():
         line_items = bundle["line_items"]
         if not line_items:
@@ -350,15 +354,27 @@ async def run(task: ScheduledTask) -> dict:
         source_ref = f"{'_'.join(sorted(bundle['service_ids']))}_{period_label}"
         try:
             existing = await inv_repo.get_by_source_ref(source_ref)
-            if existing:
-                results["invoices_skipped_dedup"] += 1
-                logger.info(
-                    "Customer %s: invoice for %s already exists (%s), skipping",
-                    contact_id, period_label, existing["invoice_number"],
-                )
-                continue
         except Exception as e:
             logger.warning("Dedup check failed for %s: %s", contact_id, e)
+            existing = None
+        if existing:
+            results["invoices_skipped_dedup"] += 1
+            logger.info(
+                "Customer %s: invoice for %s already exists (%s), skipping",
+                contact_id, period_label, existing["invoice_number"],
+            )
+            # The run's own invoice for these services: record the month,
+            # which an earlier run may have failed to do. Other writers set
+            # source_ref too, so only source monthly_auto counts.
+            if existing.get("source") == "monthly_auto":
+                await _record_billed_month(
+                    svc_repo,
+                    bundle,
+                    existing.get("customer_name") or contact_id,
+                    billed_month,
+                    results,
+                )
+            continue
 
         # Cross-pipeline dedup: skip if the newer commercial-billing
         # approval writer already invoiced this contact for this period.
@@ -443,15 +459,28 @@ async def run(task: ScheduledTask) -> dict:
                 metadata=invoice_metadata if invoice_metadata else None,
                 # Embed the billing month (April) in the invoice number,
                 # not the issue month (early May when the cron fires).
-                billing_period=date(period_year, period_month, 1),
+                billing_period=billed_month,
             )
         except Exception as e:
             logger.error("Failed to create invoice for customer %s: %s", customer_name, e)
-            results["details"].append({"customer": customer_name, "error": str(e)})
+            results["create_failed_details"].append(
+                {
+                    "contact_id": contact_id,
+                    "customer": customer_name,
+                    "services": list(service_names),
+                    "error": str(e),
+                }
+            )
             continue
 
         results["invoices_created"] += 1
         results["total_amount"] += float(invoice.get("total_amount", 0))
+
+        # Record the billed month now, before the PDF and the send, so a
+        # failure there cannot leave the invoice unrecorded.
+        await _record_billed_month(
+            svc_repo, bundle, customer_name, billed_month, results,
+        )
 
         detail: dict[str, Any] = {
             "service": ", ".join(service_names),
@@ -529,18 +558,6 @@ async def run(task: ScheduledTask) -> dict:
                 logger.error("Failed to send invoice %s: %s", invoice["invoice_number"], e)
                 detail["send_error"] = str(e)
 
-        # Mark all grouped services as invoiced
-        next_first = _next_month_first(period_year, period_month)
-        for svc_id_str in bundle["service_ids"]:
-            try:
-                await svc_repo.mark_invoiced(
-                    UUID(svc_id_str),
-                    date(period_year, period_month, last_day),
-                    next_first,
-                )
-            except Exception as e:
-                logger.warning("Failed to mark service %s invoiced: %s", svc_id_str, e)
-
         # Log CRM interaction
         try:
             await crm.log_interaction(
@@ -562,6 +579,7 @@ async def run(task: ScheduledTask) -> dict:
         results["invoices_created"] == 0
         and results["invoices_skipped_dedup"] == 0
         and results["invoices_skipped_dedup_check_failed"] == 0
+        and not results["create_failed_details"]
     ):
         if results["needs_hours"]:
             pass  # still notify about hourly services
@@ -570,18 +588,56 @@ async def run(task: ScheduledTask) -> dict:
 
     logger.info(
         "Monthly invoicing for %s: %d created, %d sent, %d dedup-skipped, "
-        "%d dedup-check-failed, %d needs-hours, $%.2f total",
+        "%d dedup-check-failed, %d create-failed, %d dates-not-recorded, "
+        "%d needs-hours, $%.2f total",
         period_label,
         results["invoices_created"],
         results["invoices_sent"],
         results["invoices_skipped_dedup"],
         results["invoices_skipped_dedup_check_failed"],
+        len(results["create_failed_details"]),
+        len(results["dates_not_recorded_details"]),
         len(results["needs_hours"]),
         results["total_amount"],
     )
 
     await _send_notification(results, task)
     return results
+
+
+async def _record_billed_month(
+    svc_repo: Any,
+    bundle: dict[str, Any],
+    customer: str,
+    billed_month: date,
+    results: dict[str, Any],
+) -> None:
+    """Record the billed month on every service in a customer's bundle.
+
+    A failure never undoes or blocks the invoice: it is reported in
+    results["dates_not_recorded_details"], and a rerun of the month records
+    it (the writer is a no-op once the month or a later one is recorded).
+    """
+    for service_id, service_name in zip(
+        bundle["service_ids"], bundle["service_names"], strict=True
+    ):
+        try:
+            await svc_repo.mark_invoiced(UUID(service_id), billed_month)
+        except Exception as e:
+            logger.warning(
+                "Failed to record %s as billed for service %s: %s",
+                billed_month.strftime("%Y-%m"), service_id, e,
+            )
+            results["dates_not_recorded_details"].append(
+                {
+                    "contact_id": bundle["contact_id"],
+                    "customer": customer,
+                    "service_id": service_id,
+                    "service": service_name,
+                    "month": billed_month.strftime("%Y-%m"),
+                    "error": str(e),
+                }
+            )
 
 
 def _build_notification_lines(results: dict) -> list[str]:
@@ -608,6 +664,26 @@ def _build_notification_lines(results: dict) -> list[str]:
     for d in results.get("details", []):
         status = "DRAFT" if review else ("SENT" if d.get("sent") else "created")
         lines.append(f"  {d['customer']}: {d['invoice_number']} ({d['visits']} visits, {_money(d['total'])}) [{status}]")
+
+    create_failures = results.get("create_failed_details", [])
+    if create_failures:
+        lines.append("")
+        lines.append(f"INVOICE NOT CREATED ({len(create_failures)}):")
+        for failure in create_failures:
+            services = ", ".join(failure.get("services") or [])
+            suffix = f" [{services}]" if services else ""
+            lines.append(f"  {failure.get('customer') or failure.get('contact_id')}{suffix}: {failure.get('error')}")
+
+    unrecorded = results.get("dates_not_recorded_details", [])
+    if unrecorded:
+        lines.append("")
+        lines.append(
+            f"SERVICE DATES NOT RECORDED ({len(unrecorded)}) -- a rerun of the month records them:"
+        )
+        for item in unrecorded:
+            lines.append(
+                f"  {item.get('customer')}: {item.get('service')} for {item.get('month')}: {item.get('error')}"
+            )
 
     needs_hours = results.get("needs_hours", [])
     if needs_hours:
@@ -774,9 +850,3 @@ def _money(val) -> str:
         return f"${float(val):,.2f}"
     except (TypeError, ValueError):
         return "$0.00"
-
-
-def _next_month_first(year: int, month: int) -> date:
-    if month == 12:
-        return date(year + 1, 1, 1)
-    return date(year, month + 1, 1)

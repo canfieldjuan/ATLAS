@@ -7,7 +7,8 @@ CRM contacts to calendar-based auto-invoicing.
 
 import json
 import logging
-from datetime import date, datetime, timezone
+from calendar import monthrange
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Optional
 from uuid import UUID, uuid4
@@ -256,10 +257,27 @@ class CustomerServiceRepository:
         except Exception as e:
             raise DatabaseOperationError("update service status", e)
 
-    async def mark_invoiced(
-        self, service_id: UUID, invoiced_date: date, next_date: Optional[date] = None
-    ) -> None:
-        """Record that a service was invoiced for a period."""
+    async def mark_invoiced(self, service_id: UUID, billing_period: date) -> None:
+        """Record that the monthly run billed this service for a month.
+
+        billing_period names the billed month: any day in it, as for
+        InvoiceRepository.create (the run passes the first). last_invoiced_at
+        becomes that month's last day and next_invoice_date the day after,
+        so the two dates always agree.
+
+        The dates never move backward. The UPDATE applies only when no month
+        is recorded or an earlier one is; recording the same or an older
+        month changes nothing, updated_at included. The database evaluates
+        that condition, and re-evaluates it after waiting on a concurrent
+        writer's row lock, so the later month wins in either commit order.
+        """
+        last_day = date(
+            billing_period.year,
+            billing_period.month,
+            monthrange(billing_period.year, billing_period.month)[1],
+        )
+        next_day = last_day + timedelta(days=1)
+
         pool = get_db_pool()
         if not pool.is_initialized:
             raise DatabaseUnavailableError("mark service invoiced")
@@ -272,10 +290,11 @@ class CustomerServiceRepository:
                     next_invoice_date = $3,
                     updated_at = $4
                 WHERE id = $1
+                  AND (last_invoiced_at IS NULL OR last_invoiced_at < $2)
                 """,
                 service_id,
-                invoiced_date,
-                next_date,
+                last_day,
+                next_day,
                 datetime.now(timezone.utc),
             )
         except DatabaseUnavailableError:

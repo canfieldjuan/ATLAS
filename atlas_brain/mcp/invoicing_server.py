@@ -1710,17 +1710,19 @@ async def list_services(
 
     The two service dates are the monthly invoice run's record, not proof
     of an invoice. The run on the 1st of each month bills the month before.
-      last_invoiced_at -- the last day of the most recent month the run
+      last_invoiced_at -- the last day of the latest month the run
         recorded as billed for this service; null if it has recorded none.
       next_invoice_date -- the first day of the month after that, the next
         month the run would bill. When every finished month was billed and
         recorded, it is the first day of the current month.
+    The dates never move backward: billing an older month leaves a later
+    record in place. The run records a month right after creating its
+    invoice. If that record fails, the run reports it, and the dates stay
+    behind until a rerun of that month, or a later billed month, records it.
     A month the run skips moves neither date. A Per Hour or Per Visit
     service is billed only for months with matching calendar events, and
     the run skips a service with auto_invoice off or not active, and a
-    month already invoiced another way. The run can also create a month's
-    invoice and then fail to record it, and a rerun does not repair the
-    dates.
+    month already invoiced another way.
     So a next_invoice_date before the first day of the current month, or a
     null last_invoiced_at, says only that the run recorded no billing for
     some finished month. Whether that month was invoiced is answered by the
