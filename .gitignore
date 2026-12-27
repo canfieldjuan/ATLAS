@@ -14,6 +14,8 @@ pip-wheel-metadata/
 .env
 .env.local
 .env.bak-preflag-*
+.env.bak-*
+.env.tailscale
 *.production.env
 
 # IDEs
