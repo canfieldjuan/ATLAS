@@ -13,8 +13,12 @@ deferred the same pattern for other packages. A survey of that pattern found
 - `httpx`, `httpx_sse`, `sse_starlette`, `anyio`, `uvicorn`, `starlette` and
   `pydantic_settings`, stubbed in 4 files. The same conftest imports the real
   MCP SDK, which loads all of them.
-- `accelerate`, `bitsandbytes` and `pytrends`, stubbed in 24 files. No code
-  outside `tests` imports them.
+- `accelerate` and `bitsandbytes`, stubbed in 24 files. No code outside
+  `tests` imports them.
+- `pytrends`, stubbed in the same files. One task,
+  `atlas_brain/autonomous/tasks/b2b_keyword_signal.py`, imports it through
+  `importlib` when it runs. Five of that task's tests already patch it with
+  `patch.dict`; one relied on the process-wide stub and now patches it too.
 
 A dead stub tells the reader a fake is in play when the code under test runs
 against the real package, and 36 files carry a six-line mock-building block
@@ -41,6 +45,8 @@ Slice phase: Workflow/process
 1. The dead names are removed from the stub lists, `setdefault` calls and
    `if ... not in sys.modules` blocks of 56 test files, with the mock objects
    built only for them and the imports only they used.
+   `test_skip_when_no_vendors` in `tests/test_b2b_keyword_signal.py` gains
+   the scoped `pytrends` patch its neighbours use.
 2. `tests/test_no_dead_module_stubs.py` is added: a source scan over every
    test file, and tests of the scan on stubbing and non-stubbing sources.
 
@@ -67,7 +73,8 @@ The guard is a deny rule over module names written into `sys.modules`.
 
 - Must match: a dead name, or a submodule of one, in a `for` loop that calls
   `sys.modules.setdefault` or assigns `sys.modules[...]` (list written inline
-  or bound to a name), in a direct `sys.modules.setdefault(...)` call, and in
+  or bound to a name, checked against every value bound to that name in the
+  file), in a direct `sys.modules.setdefault(...)` call, and in
   a direct `sys.modules[...] = ...` assignment.
 - Must not match: `patch.dict(sys.modules, {...})`, `patch("httpx...")`,
   `sys.modules.get` and `.pop`, loops that do not touch `sys.modules`, names
@@ -160,8 +167,12 @@ assignment, and reports those whose top-level package is in its dead set.
 - **The guard names a closed set, not "anything already loaded".** What is
   loaded depends on the environment; a source scan with a fixed list gives
   the same answer everywhere and names the file and line.
-- **`patch.dict(sys.modules, ...)` uses are left.** Six tests patch one of
-  these names that way; the entry is removed when the block exits.
+- **`patch.dict(sys.modules, ...)` is the allowed shape.** Tests that reach
+  the `pytrends` import patch it that way; the entry is removed when the
+  block exits.
+- **A looped name is checked against every value bound to it anywhere in the
+  file**, not the one in scope at the loop. That over-reports rather than
+  resolving scope, which is the safe side for a deny rule.
 - **The `mcp` stubs stay** although conftest makes them inert when the SDK is
   installed: eight files build a stand-in `FastMCP` class around them, which
   is a larger change than deleting list entries.
@@ -181,18 +192,20 @@ Parked hardening: none.
 
 ## Verification
 
-- The 56 files and the guard in one process on this branch: 1985 passed,
-  12 failed.
-- The 56 files in the same order on a tree equal to `origin/main`:
-  1982 passed, 12 failed. Comparing failing names: none new on this branch,
-  none fixed.
+- The 56 files and the guard in one process on this branch: 1986 passed,
+  12 failed. On a tree equal to `origin/main` the 56 files give 1982 passed,
+  12 failed. Comparing failing names: none new on this branch.
+- The same run with `pytrends` made unimportable: 1986 passed, 12 failed, the
+  same failing names.
+- `test_skip_when_no_vendors` as it stood before the scoped patch, with
+  `pytrends` unimportable: fails. With the patch: the file passes.
 - `tests/test_no_dead_module_stubs.py` with `tests/test_no_pil_module_stub.py`:
-  6 passed.
+  7 passed.
 - The guard's scan on `origin/main` copies: `tests/test_b2b_churn_mcp.py`
   reports nine names on line 14; `tests/test_b2b_win_loss.py` reports lines
   13 and 14; `tests/test_backfill_low_substance_enriched_reviews.py` reports
   lines 17 and 18.
-- Full collection on this branch: 26506 tests collected, 2 collection errors
+- Full collection on this branch: 26507 tests collected, 2 collection errors
   (`tests/test_b2b_phase4_causality_gate.py`,
   `tests/test_competitive_intelligence.py`), the same two as before.
 - ASCII check on Python files: passed.

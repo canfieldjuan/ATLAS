@@ -4,8 +4,9 @@
 any test file is collected, and the SDK brings its own HTTP stack with it. A
 ``sys.modules.setdefault(name, MagicMock())`` for one of those names can never
 take effect, so it only tells the reader that a fake is in play when the code
-under test is running against the real package. The other names here are
-packages that no code in the repository imports.
+under test is running against the real package. The other names are packages
+no code imports, and ``pytrends``, which one task imports through importlib
+and which the tests that reach that import patch for their own duration.
 
 Entries made inside ``patch.dict(sys.modules, ...)`` are not covered: they are
 undone when the block exits.
@@ -23,8 +24,11 @@ ALWAYS_REAL = frozenset(
     {"asyncpg", "httpx", "httpx_sse", "sse_starlette", "anyio", "uvicorn", "starlette", "pydantic_settings"}
 )
 # Imported by no code outside tests.
-UNUSED = frozenset({"accelerate", "bitsandbytes", "pytrends"})
-DEAD_STUB_PACKAGES = ALWAYS_REAL | UNUSED
+UNUSED = frozenset({"accelerate", "bitsandbytes"})
+# Imported by one task through importlib. A test that reaches that import
+# patches it for its own duration; nothing needs it for the whole process.
+PATCH_PER_TEST = frozenset({"pytrends"})
+DEAD_STUB_PACKAGES = ALWAYS_REAL | UNUSED | PATCH_PER_TEST
 
 
 def _is_sys_modules(node: ast.AST) -> bool:
@@ -43,13 +47,20 @@ def _names(node: ast.AST) -> list[str]:
 def stubbed_module_names(source: str) -> list[tuple[int, str]]:
     """Module names ``source`` writes into ``sys.modules`` and leaves there."""
     tree = ast.parse(source)
-    assigned = {
-        target.id: stmt.value
-        for stmt in ast.walk(tree)
-        if isinstance(stmt, ast.Assign)
-        for target in stmt.targets
-        if isinstance(target, ast.Name)
-    }
+    # Every value ever bound to a name, in any scope. A loop over a name is
+    # checked against all of them, so a later or shadowing assignment cannot
+    # hide the list the loop really used.
+    assigned: dict[str, list[ast.AST]] = {}
+    for stmt in ast.walk(tree):
+        if isinstance(stmt, ast.Assign):
+            targets, value = stmt.targets, stmt.value
+        elif isinstance(stmt, (ast.AnnAssign, ast.AugAssign)) and stmt.value is not None:
+            targets, value = [stmt.target], stmt.value
+        else:
+            continue
+        for target in targets:
+            if isinstance(target, ast.Name):
+                assigned.setdefault(target.id, []).append(value)
     found: set[tuple[int, str]] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.For) and any(
@@ -57,10 +68,9 @@ def stubbed_module_names(source: str) -> list[tuple[int, str]]:
             or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Subscript) and _is_sys_modules(t.value) for t in n.targets))
             for n in ast.walk(node)
         ):
-            names = node.iter
-            if isinstance(names, ast.Name):
-                names = assigned.get(names.id, names)
-            found.update((node.lineno, name) for name in _names(names))
+            sources = assigned.get(node.iter.id, []) if isinstance(node.iter, ast.Name) else [node.iter]
+            for source in sources:
+                found.update((node.lineno, name) for name in _names(source))
         if (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
@@ -129,3 +139,35 @@ def test_scan_ignores_scoped_patches_other_packages_and_lookalikes():
         "sys.modules.pop('asyncpg', None)\n"
     )
     assert dead_stubs(source) == []
+
+
+def test_scan_checks_every_value_bound_to_a_looped_name():
+    reassigned = (
+        "import sys\n"
+        "from unittest.mock import MagicMock\n"
+        "_MODS = ('asyncpg',)\n"
+        "for name in _MODS:\n"
+        "    sys.modules.setdefault(name, MagicMock())\n"
+        "_MODS = ('torch',)\n"
+    )
+    assert dead_stubs(reassigned) == [(4, "asyncpg")]
+    shadowed = (
+        "import sys\n"
+        "from unittest.mock import MagicMock\n"
+        "_MODS: tuple = ('httpx',)\n"
+        "for name in _MODS:\n"
+        "    sys.modules.setdefault(name, MagicMock())\n"
+        "def helper():\n"
+        "    _MODS = ('torch',)\n"
+        "    return _MODS\n"
+    )
+    assert dead_stubs(shadowed) == [(4, "httpx")]
+    extended = (
+        "import sys\n"
+        "from unittest.mock import MagicMock\n"
+        "_MODS = ['torch']\n"
+        "_MODS += ['pytrends.request']\n"
+        "for name in _MODS:\n"
+        "    sys.modules[name] = MagicMock()\n"
+    )
+    assert dead_stubs(extended) == [(5, "pytrends.request")]

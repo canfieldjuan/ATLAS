@@ -142,6 +142,7 @@ class TestKeywordSignalTask:
         with (
             patch("atlas_brain.autonomous.tasks.b2b_keyword_signal.settings") as mock_settings,
             patch("atlas_brain.autonomous.tasks.b2b_keyword_signal.get_db_pool", return_value=pool),
+            patch.dict(sys.modules, {"pytrends": MagicMock(), "pytrends.request": MagicMock()}),
         ):
             mock_settings.b2b_churn = cfg
             from atlas_brain.autonomous.tasks.b2b_keyword_signal import run
