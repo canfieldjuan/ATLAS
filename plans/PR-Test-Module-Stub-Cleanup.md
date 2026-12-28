@@ -215,7 +215,7 @@ Parked hardening: none.
 
 | File | LOC |
 |---|---:|
-| `plans/PR-Test-Module-Stub-Cleanup.md` | 263 |
+| `plans/PR-Test-Module-Stub-Cleanup.md` | 276 |
 | `tests/test_accounts_in_motion.py` | 10 |
 | `tests/test_archetype_propagation.py` | 10 |
 | `tests/test_b2b_battle_card_governance.py` | 13 |
@@ -227,7 +227,7 @@ Parked hardening: none.
 | `tests/test_b2b_enrichment_contract.py` | 10 |
 | `tests/test_b2b_gap_fixes.py` | 8 |
 | `tests/test_b2b_intelligence_validation.py` | 10 |
-| `tests/test_b2b_keyword_signal.py` | 10 |
+| `tests/test_b2b_keyword_signal.py` | 11 |
 | `tests/test_b2b_pool_compression.py` | 10 |
 | `tests/test_b2b_pool_report_helpers.py` | 10 |
 | `tests/test_b2b_report_migration.py` | 10 |
@@ -258,7 +258,7 @@ Parked hardening: none.
 | `tests/test_getapp_parser.py` | 3 |
 | `tests/test_leads_intake.py` | 7 |
 | `tests/test_mcp_servers.py` | 1 |
-| `tests/test_no_dead_module_stubs.py` | 131 |
+| `tests/test_no_dead_module_stubs.py` | 173 |
 | `tests/test_plan_parser_upgrade_rescrape_targets.py` | 8 |
 | `tests/test_proactive_actions.py` | 9 |
 | `tests/test_scrape_eligibility.py` | 8 |
@@ -273,4 +273,4 @@ Parked hardening: none.
 | `tests/test_twitter_parser.py` | 2 |
 | `tests/test_vendor_onboarding_scrape.py` | 8 |
 | `tests/test_vendor_target_selection.py` | 8 |
-| **Total** | **844** |
+| **Total** | **900** |
