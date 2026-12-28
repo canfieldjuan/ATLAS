@@ -4,7 +4,7 @@ import sys
 from unittest.mock import MagicMock
 
 for _mod in (
-    "torch", "torchaudio", "transformers", "accelerate", "bitsandbytes",
+    "torch", "torchaudio", "transformers",
     "numpy", "cv2", "sounddevice", "soundfile",
     "nemo.collections", "nemo.collections.asr",
     "nemo.collections.asr.models",

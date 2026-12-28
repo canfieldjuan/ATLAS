@@ -1,17 +1,9 @@
-import sys
 from types import SimpleNamespace
 
 from starlette.requests import Request
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-
-_asyncpg_mock = MagicMock()
-_asyncpg_exceptions = MagicMock()
-_asyncpg_exceptions.UndefinedTableError = type("UndefinedTableError", (Exception,), {})
-_asyncpg_mock.exceptions = _asyncpg_exceptions
-sys.modules.setdefault("asyncpg", _asyncpg_mock)
-sys.modules.setdefault("asyncpg.exceptions", _asyncpg_exceptions)
 
 
 def _request():

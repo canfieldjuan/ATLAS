@@ -13,16 +13,8 @@ were gated upstream in Phase 2.2).
 
 from __future__ import annotations
 
-import sys
 from typing import Any
-from unittest.mock import MagicMock
 
-_asyncpg_mock = MagicMock()
-_asyncpg_exceptions = MagicMock()
-_asyncpg_exceptions.UndefinedTableError = type("UndefinedTableError", (Exception,), {})
-_asyncpg_mock.exceptions = _asyncpg_exceptions
-sys.modules.setdefault("asyncpg", _asyncpg_mock)
-sys.modules.setdefault("asyncpg.exceptions", _asyncpg_exceptions)
 
 from atlas_brain.autonomous.tasks.b2b_vendor_briefing import (  # noqa: E402
     _build_default_cta_hook,

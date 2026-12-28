@@ -9,22 +9,15 @@ from unittest.mock import MagicMock
 import pytest
 
 # Pre-mock heavy deps
-_asyncpg_mock = MagicMock()
-_asyncpg_exceptions = MagicMock()
-_asyncpg_exceptions.UndefinedTableError = type("UndefinedTableError", (Exception,), {})
-_asyncpg_mock.exceptions = _asyncpg_exceptions
-sys.modules.setdefault("asyncpg", _asyncpg_mock)
-sys.modules.setdefault("asyncpg.exceptions", _asyncpg_exceptions)
 
 for _mod in (
-    "torch", "torchaudio", "transformers", "accelerate", "bitsandbytes",
+    "torch", "torchaudio", "transformers",
     "numpy", "cv2", "sounddevice", "soundfile",
     "nemo.collections", "nemo.collections.asr",
     "nemo.collections.asr.models",
     "playwright", "playwright.async_api",
     "playwright_stealth",
     "curl_cffi", "curl_cffi.requests",
-    "pytrends", "pytrends.request",
 ):
     sys.modules.setdefault(_mod, MagicMock())
 
@@ -35,10 +28,6 @@ from atlas_brain.autonomous.tasks.b2b_battle_cards import (
     _evaluate_battle_card_quality,
 )
 from atlas_brain.services.b2b.product_claim import ClaimScope, build_product_claim
-
-for _mod_name in ("asyncpg", "asyncpg.exceptions"):
-    if sys.modules.get(_mod_name) is _asyncpg_mock or sys.modules.get(_mod_name) is _asyncpg_exceptions:
-        sys.modules.pop(_mod_name, None)
 
 
 def _direct_displacement_claim(

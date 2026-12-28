@@ -12,36 +12,20 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 
-_asyncpg_mock = MagicMock()
-_asyncpg_exceptions = MagicMock()
-_asyncpg_exceptions.UndefinedTableError = type(
-    "UndefinedTableError",
-    (Exception,),
-    {},
-)
-_asyncpg_mock.exceptions = _asyncpg_exceptions
-sys.modules.setdefault("asyncpg", _asyncpg_mock)
-sys.modules.setdefault("asyncpg.exceptions", _asyncpg_exceptions)
-
 for _mod in (
     "torch",
     "torchaudio",
     "transformers",
-    "accelerate",
-    "bitsandbytes",
     "numpy",
     "cv2",
     "sounddevice",
     "soundfile",
-    "httpx",
     "dateparser",
     "playwright",
     "playwright.async_api",
     "playwright_stealth",
     "curl_cffi",
     "curl_cffi.requests",
-    "pytrends",
-    "pytrends.request",
 ):
     sys.modules.setdefault(_mod, MagicMock())
 

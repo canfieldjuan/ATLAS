@@ -11,18 +11,9 @@ the full SQL projection shape that _fetch_high_intent_companies expects.
 from __future__ import annotations
 
 import json
-import sys
 from typing import Any
-from unittest.mock import MagicMock
 
 import pytest
-
-_asyncpg_mock = MagicMock()
-_asyncpg_exceptions = MagicMock()
-_asyncpg_exceptions.UndefinedTableError = type("UndefinedTableError", (Exception,), {})
-_asyncpg_mock.exceptions = _asyncpg_exceptions
-sys.modules.setdefault("asyncpg", _asyncpg_mock)
-sys.modules.setdefault("asyncpg.exceptions", _asyncpg_exceptions)
 
 
 def _row(

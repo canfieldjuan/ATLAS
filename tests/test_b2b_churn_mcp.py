@@ -16,14 +16,8 @@ for _heavy_mod in [
     "transformers",
     "numpy",
     "sentence_transformers",
-    "asyncpg",
-    "asyncpg.exceptions",
     "llama_cpp",
     "dateparser",
-    "sse_starlette", "sse_starlette.sse",
-    "uvicorn", "anyio",
-    "httpx", "httpx_sse",
-    "pydantic_settings",
     "curl_cffi", "curl_cffi.requests",
 ]:
     sys.modules.setdefault(_heavy_mod, MagicMock())

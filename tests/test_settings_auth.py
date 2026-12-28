@@ -12,17 +12,9 @@ from __future__ import annotations
 import hashlib
 import importlib
 import sys
-from unittest.mock import MagicMock
 
 import pytest
 
-# Match the leads-intake test's import backstop so the api package imports.
-_asyncpg = MagicMock()
-_asyncpg_ex = MagicMock()
-_asyncpg_ex.UndefinedTableError = type("UndefinedTableError", (Exception,), {})
-_asyncpg.exceptions = _asyncpg_ex
-sys.modules.setdefault("asyncpg", _asyncpg)
-sys.modules.setdefault("asyncpg.exceptions", _asyncpg_ex)
 
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402

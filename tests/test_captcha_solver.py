@@ -1,12 +1,8 @@
 """Tests for CAPTCHA solver task construction."""
 
-import sys
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
-
-for _mod in ("asyncpg",):
-    sys.modules.setdefault(_mod, MagicMock())
 
 
 class _FakeResponse:
