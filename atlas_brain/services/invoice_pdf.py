@@ -7,11 +7,13 @@ invoice PDFs matching the branded HTML email layout.
 from __future__ import annotations
 
 import io
+import unicodedata
 from decimal import Decimal, DecimalException, InvalidOperation, ROUND_HALF_UP
 from datetime import date
 from typing import Any
 
 from fpdf import FPDF
+from fpdf.enums import MethodReturnValue
 
 from ..templates.email.invoice import (
     BUSINESS_ADDRESS,
@@ -30,6 +32,8 @@ _WHITE = (255, 255, 255)
 _TABLE_BORDER = (224, 224, 224)  # #e0e0e0
 _CENT = Decimal("0.01")
 _ZERO = Decimal("0")
+_ROW_LINE = 6    # mm: one printed line of a table row or of the totals
+_TOTALS_GAP = 4  # mm: space between the table and the totals
 
 _UNICODE_MAP = str.maketrans({
     "\u2014": "--",
@@ -49,6 +53,45 @@ def _safe(text: Any) -> str:
         return ""
     s = str(text).translate(_UNICODE_MAP)
     return s.encode("latin-1", errors="replace").decode("latin-1")
+
+
+def _plain(text: Any) -> str:
+    """Text as it is printed: LF line breaks, no tabs, nothing without a glyph."""
+    s = _safe(text).replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ")
+    return "".join(
+        ch for ch in s if ch == "\n" or unicodedata.category(ch) not in ("Cc", "Cf")
+    )
+
+
+def _wrap(pdf: FPDF, width: float, line_h: float, text: Any) -> list[str]:
+    """Split text into the lines that fit ``width`` in the font now set.
+
+    The library measures and breaks the text; nothing is drawn.
+    """
+    return pdf.multi_cell(
+        width, line_h, _plain(text), align="L",
+        dry_run=True, output=MethodReturnValue.LINES,
+    )
+
+
+def _print_wrapped(pdf: FPDF, x: float, line_h: float, text: Any) -> None:
+    """Print text from ``x`` to the right margin, one cell per wrapped line."""
+    width = pdf.w - pdf.r_margin - x
+    for line in _wrap(pdf, width, line_h, text):
+        pdf.set_x(x)
+        pdf.cell(width, line_h, line, new_x="LMARGIN", new_y="NEXT")
+
+
+def _keep_together(pdf: FPDF, height: float) -> bool:
+    """Start a new page when ``height`` does not fit in the space left.
+
+    Returns whether it did. Asking before printing is what keeps the
+    library's own per-cell page break from firing inside a row or the totals.
+    """
+    if pdf.will_page_break(height):
+        pdf.add_page(same=True)
+        return True
+    return False
 
 
 def _decimal(value: Any) -> Decimal:
@@ -141,6 +184,8 @@ def render_invoice_pdf(invoice: dict[str, Any]) -> bytes:
     pdf = InvoicePDF()
     pdf.set_auto_page_break(auto=True, margin=25)
     pdf.add_page()
+    # Room for content on an empty page: from below the header to the break limit.
+    body_height = pdf.page_break_trigger - pdf.get_y()
 
     # --- Invoice details (right-aligned) ---
     pdf.set_y(10)
@@ -180,32 +225,30 @@ def render_invoice_pdf(invoice: dict[str, Any]) -> bytes:
     pdf.set_font("Helvetica", "", 7)
     pdf.set_text_color(*_MUTED)
     pdf.cell(0, 4, "BILL TO", new_x="LMARGIN", new_y="NEXT")
-    pdf.set_x(110)
+    # Each value wraps inside the column. A labelled value continues under
+    # the value, not under its label.
     pdf.set_font("Helvetica", "B", 11)
     pdf.set_text_color(*_DARK)
-    pdf.cell(0, 6, _safe(invoice.get("customer_name", "")), new_x="LMARGIN", new_y="NEXT")
+    _print_wrapped(pdf, 110, 6, invoice.get("customer_name", ""))
     pdf.set_font("Helvetica", "", 9)
     if invoice.get("customer_address"):
-        pdf.set_x(110)
-        pdf.cell(0, 5, _safe(invoice["customer_address"]), new_x="LMARGIN", new_y="NEXT")
+        _print_wrapped(pdf, 110, 5, invoice["customer_address"])
     if invoice.get("customer_phone"):
-        pdf.set_x(110)
-        pdf.cell(0, 5, _safe(invoice["customer_phone"]), new_x="LMARGIN", new_y="NEXT")
+        _print_wrapped(pdf, 110, 5, invoice["customer_phone"])
     if invoice.get("customer_email"):
-        pdf.set_x(110)
-        pdf.cell(0, 5, _safe(invoice["customer_email"]), new_x="LMARGIN", new_y="NEXT")
+        _print_wrapped(pdf, 110, 5, invoice["customer_email"])
     if invoice.get("contact_name"):
         pdf.set_x(110)
         pdf.set_font("Helvetica", "B", 9)
         pdf.cell(12, 5, "Attn:")
         pdf.set_font("Helvetica", "", 9)
-        pdf.cell(0, 5, _safe(invoice["contact_name"]), new_x="LMARGIN", new_y="NEXT")
+        _print_wrapped(pdf, pdf.get_x(), 5, invoice["contact_name"])
     if invoice.get("invoice_for"):
         pdf.set_x(110)
         pdf.set_font("Helvetica", "B", 9)
         pdf.cell(12, 5, "For:")
         pdf.set_font("Helvetica", "", 9)
-        pdf.cell(0, 5, _safe(invoice["invoice_for"]), new_x="LMARGIN", new_y="NEXT")
+        _print_wrapped(pdf, pdf.get_x(), 5, invoice["invoice_for"])
 
     pdf.ln(8)
 
@@ -244,22 +287,29 @@ def render_invoice_pdf(invoice: dict[str, Any]) -> bytes:
     # Data rows
     pdf.set_text_color(*_DARK)
     pdf.set_font("Helvetica", "", 9)
+    desc_col = 1 if has_dates else 0
+    desc_x = pdf.l_margin + sum(col_w[:desc_col])
     for item in parsed_items:
-        desc = _safe(item.get("description", ""))
+        desc_lines = _wrap(pdf, col_w[desc_col], _ROW_LINE, item.get("description", ""))
         qty = item.get("quantity") or 1
         unit = _money_value(item.get("unit_price") or item.get("rate") or 0)
         flat = item.get("flat_fee")
         discount = item.get("discount")
         total = _line_total(item, qty)
 
+        # A row that fits on an empty page is never split. A taller one is
+        # split between its lines, so it only needs room for the first.
+        row_height = len(desc_lines) * _ROW_LINE
+        _keep_together(pdf, row_height if row_height <= body_height else _ROW_LINE)
+
         if has_dates:
             pdf.cell(col_w[0], 6, _safe(item.get("date", "")), align="L")
-            pdf.cell(col_w[1], 6, desc[:45], align="L")
+            pdf.cell(col_w[1], 6, desc_lines[0], align="L")
             pdf.cell(col_w[2], 6, str(qty), align="R")
             pdf.cell(col_w[3], 6, _money(unit), align="R")
             pdf.cell(col_w[4], 6, _money(discount) if discount else "", align="R")
         else:
-            pdf.cell(col_w[0], 6, desc[:55], align="L")
+            pdf.cell(col_w[0], 6, desc_lines[0], align="L")
             pdf.cell(col_w[1], 6, _money(unit) if not flat else "", align="R")
             pdf.cell(col_w[2], 6, str(qty) if not flat else "", align="R")
             pdf.cell(col_w[3], 6, _money(flat) if flat else "", align="R")
@@ -268,10 +318,13 @@ def render_invoice_pdf(invoice: dict[str, Any]) -> bytes:
         pdf.cell(col_w[-1], 6, _money(total), align="R")
         pdf.set_font("Helvetica", "", 9)
         pdf.ln()
+        for line in desc_lines[1:]:
+            _keep_together(pdf, _ROW_LINE)
+            pdf.set_x(desc_x)
+            pdf.cell(col_w[desc_col], _ROW_LINE, line, align="L")
+            pdf.ln(_ROW_LINE)
         pdf.set_draw_color(*_TABLE_BORDER)
         pdf.line(pdf.l_margin, pdf.get_y(), pdf.w - pdf.r_margin, pdf.get_y())
-
-    pdf.ln(4)
 
     # --- Totals ---
     x_label = 130
@@ -291,16 +344,24 @@ def render_invoice_pdf(invoice: dict[str, Any]) -> bytes:
         pdf.set_text_color(*_DARK)
         pdf.cell(0, 6, value, align="R", new_x="LMARGIN", new_y="NEXT")
 
-    _total_row("Subtotal:", _money(invoice.get("subtotal")))
+    totals = [("Subtotal:", _money(invoice.get("subtotal")))]
     tax = _money_value(invoice.get("tax_amount"))
     if tax > _ZERO:
         meta = invoice.get("metadata") or {}
         tax_label = meta.get("tax_label", "Tax") if isinstance(meta, dict) else "Tax"
-        _total_row(f"{tax_label}:", _money(tax))
+        totals.append((f"{tax_label}:", _money(tax)))
     discount = _money_value(invoice.get("discount_amount"))
     if discount > _ZERO:
-        _total_row("Discount:", f"-{_money(discount)}")
-    _total_row("Total Due:", _money(invoice.get("total_amount") or invoice.get("amount_due")), bold=True, border_top=True)
+        totals.append(("Discount:", f"-{_money(discount)}"))
+    totals.append(("Total Due:", _money(invoice.get("total_amount") or invoice.get("amount_due"))))
+
+    # The gap and every totals line stay on one page. When they move to a new
+    # page they start at its top, with no gap.
+    if not _keep_together(pdf, _TOTALS_GAP + _ROW_LINE * len(totals)):
+        pdf.ln(_TOTALS_GAP)
+    for label, value in totals[:-1]:
+        _total_row(label, value)
+    _total_row(*totals[-1], bold=True, border_top=True)
 
     # --- Notes ---
     notes = invoice.get("notes")

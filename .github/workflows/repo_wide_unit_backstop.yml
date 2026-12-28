@@ -44,6 +44,8 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           python -m pip install pytest pytest-asyncio
+          # Test-only dependencies (scapy, pypdf), kept out of requirements.txt.
+          python -m pip install -r requirements.unit_gate.txt
 
       - name: Run repo-wide unit suite (no integration/e2e)
         # PR runs exercise workflow changes without turning the standing
