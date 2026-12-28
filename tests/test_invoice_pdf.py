@@ -5,73 +5,18 @@ from __future__ import annotations
 import inspect
 import io
 import json
-import subprocess
-import sys
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
 
 import pytest
 from fpdf import FPDF
+from pypdf import PdfReader
 
 from atlas_brain.services import invoice_pdf
 from atlas_brain.services.invoice_pdf import InvoicePDF, _line_total, _money, render_invoice_pdf
-
-
-def _is_pil(name: str) -> bool:
-    return name == "PIL" or name.startswith("PIL.")
-
-
-def _import_pdf_reader():
-    """Import pypdf's reader whatever an earlier test file left in sys.modules.
-
-    Many test files put a mock under ``PIL`` while they are collected, and
-    pypdf reads ``PIL.__version__`` on import, which a mock does not have.
-    The mock entries are set aside for the import and put back exactly, so
-    the files that rely on them see no change.
-    """
-    before = {name: module for name, module in sys.modules.items() if _is_pil(name)}
-    stubbed = [name for name, module in before.items() if isinstance(module, Mock)]
-    for name in stubbed:
-        del sys.modules[name]
-    try:
-        from pypdf import PdfReader
-    finally:
-        if stubbed:
-            for name in [name for name in sys.modules if _is_pil(name)]:
-                del sys.modules[name]
-            sys.modules.update(before)
-    return PdfReader
-
-
-PdfReader = _import_pdf_reader()
-
-
-def test_this_file_imports_after_another_test_file_stubs_pil():
-    script = (
-        "import importlib.util, sys\n"
-        "from unittest.mock import MagicMock\n"
-        "stubs = {'PIL': MagicMock(), 'PIL.Image': MagicMock()}\n"
-        "sys.modules.update(stubs)\n"
-        "spec = importlib.util.spec_from_file_location('invoice_pdf_tests', sys.argv[1])\n"
-        "module = importlib.util.module_from_spec(spec)\n"
-        "sys.modules[spec.name] = module\n"
-        "spec.loader.exec_module(module)\n"
-        "assert module.PdfReader.__module__.startswith('pypdf')\n"
-        "left = {name: sys.modules[name] for name in sys.modules if module._is_pil(name)}\n"
-        "assert left == stubs, sorted(left)\n"
-    )
-    result = subprocess.run(
-        [sys.executable, "-c", script, str(Path(__file__).resolve())],
-        cwd=Path(__file__).resolve().parents[1],
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
-    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize(

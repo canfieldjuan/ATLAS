@@ -10,7 +10,6 @@ import pytest
 
 
 for _heavy_mod in [
-    "PIL", "PIL.Image",
     "torch",
     "transformers",
     "numpy",
