@@ -11,22 +11,16 @@ import pytest
 # ---------------------------------------------------------------------------
 # Pre-mock heavy deps before importing the task module
 # ---------------------------------------------------------------------------
-_asyncpg_mock = MagicMock()
-_asyncpg_exceptions = MagicMock()
-_asyncpg_exceptions.UndefinedTableError = type("UndefinedTableError", (Exception,), {})
-_asyncpg_mock.exceptions = _asyncpg_exceptions
-sys.modules.setdefault("asyncpg", _asyncpg_mock)
-sys.modules.setdefault("asyncpg.exceptions", _asyncpg_exceptions)
+
 
 for _mod in (
-    "torch", "torchaudio", "transformers", "accelerate", "bitsandbytes",
+    "torch", "torchaudio", "transformers",
     "numpy", "cv2", "sounddevice", "soundfile",
     "nemo.collections", "nemo.collections.asr",
     "nemo.collections.asr.models",
     "playwright", "playwright.async_api",
     "playwright_stealth",
     "curl_cffi", "curl_cffi.requests",
-    "pytrends", "pytrends.request",
 ):
     sys.modules.setdefault(_mod, MagicMock())
 
@@ -148,6 +142,7 @@ class TestKeywordSignalTask:
         with (
             patch("atlas_brain.autonomous.tasks.b2b_keyword_signal.settings") as mock_settings,
             patch("atlas_brain.autonomous.tasks.b2b_keyword_signal.get_db_pool", return_value=pool),
+            patch.dict(sys.modules, {"pytrends": MagicMock(), "pytrends.request": MagicMock()}),
         ):
             mock_settings.b2b_churn = cfg
             from atlas_brain.autonomous.tasks.b2b_keyword_signal import run

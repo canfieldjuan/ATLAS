@@ -9,11 +9,10 @@ import pytest
 # Pre-mock heavy deps
 # ---------------------------------------------------------------------------
 for _mod in (
-    "torch", "torchaudio", "transformers", "accelerate", "bitsandbytes",
+    "torch", "torchaudio", "transformers",
     "numpy", "cv2", "sounddevice", "soundfile",
     "nemo.collections", "nemo.collections.asr",
     "nemo.collections.asr.models",
-    "asyncpg",
     "playwright", "playwright.async_api",
     "playwright_stealth",
     "curl_cffi", "curl_cffi.requests",

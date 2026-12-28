@@ -7,19 +7,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-_asyncpg_mock = MagicMock()
-_asyncpg_exceptions = MagicMock()
-_asyncpg_exceptions.UndefinedTableError = type('UndefinedTableError', (Exception,), {})
-_asyncpg_mock.exceptions = _asyncpg_exceptions
-sys.modules.setdefault('asyncpg', _asyncpg_mock)
-sys.modules.setdefault('asyncpg.exceptions', _asyncpg_exceptions)
 
 for _mod in (
     'torch',
     'torchaudio',
     'transformers',
-    'accelerate',
-    'bitsandbytes',
     'numpy',
     'cv2',
     'sounddevice',
@@ -29,8 +21,6 @@ for _mod in (
     'playwright_stealth',
     'curl_cffi',
     'curl_cffi.requests',
-    'pytrends',
-    'pytrends.request',
 ):
     sys.modules.setdefault(_mod, MagicMock())
 
@@ -63,7 +53,6 @@ def _wire_account_focus_pool(pool, *, tracked_rows=None, report_row=None):
 
     pool.fetch = AsyncMock(side_effect=fetch_side_effect)
     pool.fetchrow = AsyncMock(return_value=report_row)
-
 
 
 @pytest.mark.asyncio
@@ -194,7 +183,6 @@ async def test_list_webhooks_exposes_latest_test_summary():
     assert fetch_report_context.await_args_list[0].args[1] == '44444444-4444-4444-8444-444444444444'
 
 
-
 @pytest.mark.asyncio
 async def test_list_webhooks_primes_unique_summary_context_ids_once():
     created_at = datetime.now(timezone.utc) - timedelta(days=1)
@@ -307,7 +295,6 @@ async def test_list_webhooks_primes_unique_summary_context_ids_once():
     assert resolve_account_focus.await_count == 4
     assert fetch_report_context.await_args_list[0].args[1] == shared_report_id
     assert fetch_signal_context.await_args_list[0].args[1] == shared_signal_id
-
 
 
 @pytest.mark.asyncio
@@ -497,7 +484,6 @@ async def test_prime_webhook_activity_context_caches_dedupes_ids():
     assert fetch_signal_context.await_count == 1
     assert report_cache['44444444-4444-4444-8444-444444444444']['report_type'] == 'battle_card'
     assert signal_cache['22222222-2222-2222-2222-222222222222']['review_id'] == '33333333-3333-4333-8333-333333333334'
-
 
 
 @pytest.mark.asyncio

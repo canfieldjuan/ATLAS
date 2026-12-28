@@ -11,18 +11,11 @@ from __future__ import annotations
 import ast
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 
-_asyncpg_mock = MagicMock()
-_asyncpg_exceptions = MagicMock()
-_asyncpg_exceptions.UndefinedTableError = type("UndefinedTableError", (Exception,), {})
-_asyncpg_mock.exceptions = _asyncpg_exceptions
-sys.modules.setdefault("asyncpg", _asyncpg_mock)
-sys.modules.setdefault("asyncpg.exceptions", _asyncpg_exceptions)
 
 sys.path.insert(0, str(REPO / "scripts"))
 from backfill_business_context import (  # noqa: E402

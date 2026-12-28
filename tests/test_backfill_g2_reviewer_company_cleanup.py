@@ -1,15 +1,7 @@
 import sys
-import types
 from pathlib import Path
 from uuid import uuid4
 
-
-if "asyncpg" not in sys.modules:
-    asyncpg_module = types.ModuleType("asyncpg")
-    asyncpg_module.connect = object
-    asyncpg_module.Connection = object
-    asyncpg_module.Record = dict
-    sys.modules["asyncpg"] = asyncpg_module
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "scripts") not in sys.path:

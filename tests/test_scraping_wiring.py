@@ -1,17 +1,9 @@
 """Tests for scraper wiring outside parser-local behavior."""
 
-import sys
 from uuid import uuid4
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-
-_asyncpg_mock = MagicMock()
-_asyncpg_exceptions = MagicMock()
-_asyncpg_exceptions.UndefinedTableError = type("UndefinedTableError", (Exception,), {})
-_asyncpg_mock.exceptions = _asyncpg_exceptions
-sys.modules.setdefault("asyncpg", _asyncpg_mock)
-sys.modules.setdefault("asyncpg.exceptions", _asyncpg_exceptions)
 
 
 def test_rate_limiter_includes_x_domain_from_config():

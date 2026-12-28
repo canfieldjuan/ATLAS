@@ -1,0 +1,173 @@
+"""Test files must not stub modules that are always real, or that nothing imports.
+
+``tests/conftest.py`` imports the real ``asyncpg`` and the real MCP SDK before
+any test file is collected, and the SDK brings its own HTTP stack with it. A
+``sys.modules.setdefault(name, MagicMock())`` for one of those names can never
+take effect, so it only tells the reader that a fake is in play when the code
+under test is running against the real package. The other names are packages
+no code imports, and ``pytrends``, which one task imports through importlib
+and which the tests that reach that import patch for their own duration.
+
+Entries made inside ``patch.dict(sys.modules, ...)`` are not covered: they are
+undone when the block exits.
+"""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+TESTS_DIR = Path(__file__).resolve().parent
+
+# Loaded for real before collection (directly, or by the MCP SDK import).
+ALWAYS_REAL = frozenset(
+    {"asyncpg", "httpx", "httpx_sse", "sse_starlette", "anyio", "uvicorn", "starlette", "pydantic_settings"}
+)
+# Imported by no code outside tests.
+UNUSED = frozenset({"accelerate", "bitsandbytes"})
+# Imported by one task through importlib. A test that reaches that import
+# patches it for its own duration; nothing needs it for the whole process.
+PATCH_PER_TEST = frozenset({"pytrends"})
+DEAD_STUB_PACKAGES = ALWAYS_REAL | UNUSED | PATCH_PER_TEST
+
+
+def _is_sys_modules(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "modules"
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "sys"
+    )
+
+
+def _names(node: ast.AST) -> list[str]:
+    return [n.value for n in ast.walk(node) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+
+
+def stubbed_module_names(source: str) -> list[tuple[int, str]]:
+    """Module names ``source`` writes into ``sys.modules`` and leaves there."""
+    tree = ast.parse(source)
+    # Every value ever bound to a name, in any scope. A loop over a name is
+    # checked against all of them, so a later or shadowing assignment cannot
+    # hide the list the loop really used.
+    assigned: dict[str, list[ast.AST]] = {}
+    for stmt in ast.walk(tree):
+        if isinstance(stmt, ast.Assign):
+            targets, value = stmt.targets, stmt.value
+        elif isinstance(stmt, (ast.AnnAssign, ast.AugAssign)) and stmt.value is not None:
+            targets, value = [stmt.target], stmt.value
+        else:
+            continue
+        for target in targets:
+            if isinstance(target, ast.Name):
+                assigned.setdefault(target.id, []).append(value)
+    found: set[tuple[int, str]] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.For) and any(
+            (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "setdefault" and _is_sys_modules(n.func.value))
+            or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Subscript) and _is_sys_modules(t.value) for t in n.targets))
+            for n in ast.walk(node)
+        ):
+            sources = assigned.get(node.iter.id, []) if isinstance(node.iter, ast.Name) else [node.iter]
+            for source in sources:
+                found.update((node.lineno, name) for name in _names(source))
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "setdefault"
+            and _is_sys_modules(node.func.value)
+            and node.args
+        ):
+            found.update((node.lineno, name) for name in _names(node.args[0]))
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Subscript) and _is_sys_modules(target.value):
+                    found.update((node.lineno, name) for name in _names(target.slice))
+    return sorted(found)
+
+
+def dead_stubs(source: str) -> list[tuple[int, str]]:
+    return [(line, name) for line, name in stubbed_module_names(source) if name.split(".")[0] in DEAD_STUB_PACKAGES]
+
+
+def test_no_test_file_stubs_a_dead_module_name():
+    offenders = {}
+    for path in sorted(TESTS_DIR.rglob("*.py")):
+        if path == Path(__file__).resolve():
+            continue
+        found = dead_stubs(path.read_text(encoding="utf-8"))
+        if found:
+            offenders[str(path.relative_to(TESTS_DIR))] = found
+    assert offenders == {}
+
+
+def test_scan_reports_each_stub_shape():
+    source = (
+        "import sys\n"
+        "from unittest.mock import MagicMock\n"
+        "for name in ['torch', 'asyncpg', 'asyncpg.exceptions']:\n"
+        "    sys.modules.setdefault(name, MagicMock())\n"
+        "_MODS = ('pytrends', 'numpy')\n"
+        "for name in _MODS:\n"
+        "    sys.modules[name] = MagicMock()\n"
+        "sys.modules.setdefault('httpx', MagicMock())\n"
+        "sys.modules['uvicorn'] = MagicMock()\n"
+    )
+    assert dead_stubs(source) == [
+        (3, "asyncpg"),
+        (3, "asyncpg.exceptions"),
+        (6, "pytrends"),
+        (8, "httpx"),
+        (9, "uvicorn"),
+    ]
+
+
+def test_scan_ignores_scoped_patches_other_packages_and_lookalikes():
+    source = (
+        "import sys\n"
+        "from unittest.mock import MagicMock, patch\n"
+        "for name in ['torch', 'cv2', 'asyncpg_helpers', 'httpx2']:\n"
+        "    sys.modules.setdefault(name, MagicMock())\n"
+        "for name in ['asyncpg', 'httpx']:\n"
+        "    print(name)\n"
+        "def test_x():\n"
+        "    with patch.dict(sys.modules, {'pytrends': MagicMock()}):\n"
+        "        pass\n"
+        "    with patch('httpx.AsyncClient'):\n"
+        "        pass\n"
+        "real = sys.modules.get('asyncpg')\n"
+        "sys.modules.pop('asyncpg', None)\n"
+    )
+    assert dead_stubs(source) == []
+
+
+def test_scan_checks_every_value_bound_to_a_looped_name():
+    reassigned = (
+        "import sys\n"
+        "from unittest.mock import MagicMock\n"
+        "_MODS = ('asyncpg',)\n"
+        "for name in _MODS:\n"
+        "    sys.modules.setdefault(name, MagicMock())\n"
+        "_MODS = ('torch',)\n"
+    )
+    assert dead_stubs(reassigned) == [(4, "asyncpg")]
+    shadowed = (
+        "import sys\n"
+        "from unittest.mock import MagicMock\n"
+        "_MODS: tuple = ('httpx',)\n"
+        "for name in _MODS:\n"
+        "    sys.modules.setdefault(name, MagicMock())\n"
+        "def helper():\n"
+        "    _MODS = ('torch',)\n"
+        "    return _MODS\n"
+    )
+    assert dead_stubs(shadowed) == [(4, "httpx")]
+    extended = (
+        "import sys\n"
+        "from unittest.mock import MagicMock\n"
+        "_MODS = ['torch']\n"
+        "_MODS += ['pytrends.request']\n"
+        "for name in _MODS:\n"
+        "    sys.modules[name] = MagicMock()\n"
+    )
+    assert dead_stubs(extended) == [(5, "pytrends.request")]

@@ -13,19 +13,12 @@ Covers the Review Contract in plans/PR-EOM-Lead-Intake.md:
 from __future__ import annotations
 
 import json
-import sys
 from itertools import product
 from random import Random
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-_asyncpg_mock = MagicMock()
-_asyncpg_exceptions = MagicMock()
-_asyncpg_exceptions.UndefinedTableError = type("UndefinedTableError", (Exception,), {})
-_asyncpg_mock.exceptions = _asyncpg_exceptions
-sys.modules.setdefault("asyncpg", _asyncpg_mock)
-sys.modules.setdefault("asyncpg.exceptions", _asyncpg_exceptions)
 
 from atlas_brain.api.leads import (  # noqa: E402
     EOM_BUSINESS_CONTEXT_ID,

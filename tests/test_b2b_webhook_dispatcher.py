@@ -10,8 +10,6 @@ for _mod in (
     "torch",
     "torchaudio",
     "transformers",
-    "accelerate",
-    "bitsandbytes",
     "numpy",
     "cv2",
     "sounddevice",
@@ -21,8 +19,6 @@ for _mod in (
     "playwright_stealth",
     "curl_cffi",
     "curl_cffi.requests",
-    "pytrends",
-    "pytrends.request",
 ):
     sys.modules.setdefault(_mod, MagicMock())
 

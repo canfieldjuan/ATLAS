@@ -54,7 +54,6 @@ hard-coded timestamp that would drift.
 from __future__ import annotations
 
 import json
-import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -66,12 +65,7 @@ import pytest
 # b2b_scrape_intake imports asyncpg at module load time. Mock it before
 # the production import so the test harness does not need a real DB
 # driver. Mirrors the pattern used by tests/test_b2b_vendor_briefing*.py.
-_asyncpg_mock = MagicMock()
-_asyncpg_exceptions = MagicMock()
-_asyncpg_exceptions.UndefinedTableError = type("UndefinedTableError", (Exception,), {})
-_asyncpg_mock.exceptions = _asyncpg_exceptions
-sys.modules.setdefault("asyncpg", _asyncpg_mock)
-sys.modules.setdefault("asyncpg.exceptions", _asyncpg_exceptions)
+
 
 from atlas_brain.services.scraping.eligibility import (  # noqa: E402
     Allow,

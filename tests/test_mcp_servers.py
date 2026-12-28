@@ -20,7 +20,6 @@ for _heavy_mod in [
     "transformers",              # HuggingFace transformers - GPU runtime only
     "numpy",                     # NumPy - required by sentence-transformers/embedding
     "sentence_transformers",     # Semantic embedding - GPU runtime only
-    "asyncpg",                   # Async PostgreSQL - requires running DB
     "llama_cpp",                 # llama.cpp LLM backend - GPU runtime only
     "dateparser",                # Date parsing library - not installed in test env
 ]:

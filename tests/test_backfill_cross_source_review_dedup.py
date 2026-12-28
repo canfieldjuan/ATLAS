@@ -1,11 +1,8 @@
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import MagicMock
 from uuid import uuid4
 
-
-sys.modules.setdefault("asyncpg", MagicMock())
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "scripts") not in sys.path:

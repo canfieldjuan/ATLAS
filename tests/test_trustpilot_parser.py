@@ -6,10 +6,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 for _mod in (
-    "torch", "torchaudio", "transformers", "accelerate", "bitsandbytes",
+    "torch", "torchaudio", "transformers",
     "numpy", "cv2", "sounddevice", "soundfile",
     "nemo.collections", "nemo.collections.asr", "nemo.collections.asr.models",
-    "starlette", "starlette.requests",
 ):
     sys.modules.setdefault(_mod, MagicMock())
 

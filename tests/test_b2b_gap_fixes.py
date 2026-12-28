@@ -6,12 +6,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 sys.modules.setdefault("torch", MagicMock())
-_asyncpg_mock = MagicMock()
-_asyncpg_exceptions = MagicMock()
-_asyncpg_exceptions.UndefinedTableError = type("UndefinedTableError", (Exception,), {})
-_asyncpg_mock.exceptions = _asyncpg_exceptions
-sys.modules.setdefault("asyncpg", _asyncpg_mock)
-sys.modules.setdefault("asyncpg.exceptions", _asyncpg_exceptions)
+
+
 _curl_cffi = MagicMock()
 _curl_cffi_requests = MagicMock()
 _curl_cffi_requests.AsyncSession = MagicMock()

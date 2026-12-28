@@ -21,22 +21,13 @@ from __future__ import annotations
 import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "scripts"))
 
-# crm_provider imports asyncpg at module load; stub it so monkeypatching the real
-# get_crm_provider attribute does not require a live driver (mirrors
-# tests/test_crm_read_scoping.py).
-_asyncpg = MagicMock()
-_asyncpg_exc = MagicMock()
-_asyncpg_exc.UndefinedTableError = type("UndefinedTableError", (Exception,), {})
-_asyncpg.exceptions = _asyncpg_exc
-sys.modules.setdefault("asyncpg", _asyncpg)
-sys.modules.setdefault("asyncpg.exceptions", _asyncpg_exc)
 
 import import_calendar_contacts as ics  # noqa: E402
 

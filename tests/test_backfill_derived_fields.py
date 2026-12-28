@@ -1,9 +1,6 @@
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock
 
-
-sys.modules.setdefault("asyncpg", MagicMock())
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "scripts") not in sys.path:
