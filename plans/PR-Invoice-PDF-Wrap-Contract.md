@@ -12,6 +12,9 @@ larger than one cut-off string. It printed every description in full, and it
 turned a 2-page invoice into 26 pages. This contract is written from the
 problem, not from that diff.
 
+At just over 400 lines this is past the 400-line target. It is one
+document, and no part of it stands alone.
+
 All measurements below ran on 2026-12-27 against main (e25e32c13) with
 made-up invoices. The PDFs were read back with poppler 24.02.0.
 
@@ -110,8 +113,9 @@ this document as the accepted contract.
 - **Totals:** the lines "Subtotal", the tax line and "Discount" when
   present, and "Total Due".
 - **Normalized text:** a value after the renderer's existing character
-  replacement (`invoice_pdf.py:47-51`), with CRLF and CR turned into LF and
-  each tab turned into one space.
+  replacement (`invoice_pdf.py:47-51`), with CRLF and CR turned into LF,
+  each tab turned into one space, and characters that have no glyph removed:
+  control characters other than LF, and soft hyphens.
 
 ### Behavior
 
@@ -148,12 +152,15 @@ this document as the accepted contract.
   - Everything below moves down by the lines added. The table still starts
     below the block's last line.
 - **P5. The totals stay on one page.** When they do not all fit in the
-  space left, they all start at the top of the next body.
+  space left, they all start at the top of the next body. The 4 mm gap
+  above them counts as part of them for this test. After a move there is no
+  gap, as on main today.
 
 ### Invariants
 
 - **I1. Complete.** The normalized text of every description and Bill To
-  value appears in the PDF's text, whole and in order.
+  value appears in the PDF's text, whole and in order. The comparison
+  ignores whitespace, because a wrapped line ends where a space was.
 - **I2. Contained.** Every printed word lies on the page. Description words
   lie inside the description column. Bill To words lie between 110 mm and
   the right margin. Only the footer is printed below the limit.
@@ -323,13 +330,28 @@ criterion settle it?
       numeric.
 - **Text classes for C9: CLOSED, ENUMERATED.** Missing; empty; spaces
   only; one line; many lines; one word wider than the column; LF, CRLF, CR
-  and blank lines; tabs; characters outside Latin-1; 5,000 characters;
-  taller than a page.
+  and blank lines; tabs; control characters and soft hyphens; characters
+  outside Latin-1; 5,000 characters; taller than a page.
 - **Things kept on one page:** a row that fits (P2) and the totals (P5).
   Not kept together, as today: the notes block, the status line, and the
   Bill To block.
 - **Callers: CLOSED, ENUMERATED.** The five under "Must not change". None
   needs a change.
+
+### Amendment 1
+
+Added on 2026-12-27, after acceptance and before any code, from probes of
+the PDF reader and of fpdf2 2.8.7. P1 to P4 are unchanged.
+- **Normalized text** also removes characters with no glyph. The library
+  drops a soft hyphen and treats a form feed as a line break, so I1 could
+  not hold for them as first written.
+- **I1** says how text is compared: ignoring whitespace.
+- **P5** says the gap above the totals belongs to them. Without that, I4
+  and P5 disagree when the lines fit and the gap does not.
+- **C9** gains the class "control characters and soft hyphens".
+- The reader is pypdf 7.4.2. It reports each printed string with its
+  position, font and size, which settles the "if it cannot report
+  positions" condition under Mechanism.
 
 ### Files touched
 
@@ -395,5 +417,5 @@ Parked hardening: none.
 
 | File | LOC |
 |---|---:|
-| `plans/PR-Invoice-PDF-Wrap-Contract.md` | 399 |
-| **Total** | **399** |
+| `plans/PR-Invoice-PDF-Wrap-Contract.md` | 421 |
+| **Total** | **421** |
