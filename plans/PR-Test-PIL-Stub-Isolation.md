@@ -167,7 +167,7 @@ Parked hardening: none.
 
 | File | LOC |
 |---|---:|
-| `plans/PR-Test-PIL-Stub-Isolation.md` | 170 |
+| `plans/PR-Test-PIL-Stub-Isolation.md` | 200 |
 | `tests/test_accounts_in_motion.py` | 2 |
 | `tests/test_archetype_propagation.py` | 2 |
 | `tests/test_b2b_battle_card_governance.py` | 2 |
@@ -197,4 +197,4 @@ Parked hardening: none.
 | `tests/test_structured_review_parser_supplements.py` | 2 |
 | `tests/test_trustpilot_parser.py` | 2 |
 | `tests/test_twitter_parser.py` | 2 |
-| **Total** | **343** |
+| **Total** | **373** |
