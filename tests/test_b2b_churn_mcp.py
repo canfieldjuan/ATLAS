@@ -12,7 +12,6 @@ from unittest.mock import MagicMock
 # Mock heavy/unavailable dependencies at import time.
 # ---------------------------------------------------------------------------
 for _heavy_mod in [
-    "PIL", "PIL.Image",
     "torch",
     "transformers",
     "numpy",

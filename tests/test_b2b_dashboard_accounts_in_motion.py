@@ -28,8 +28,6 @@ for _mod in (
     "transformers",
     "accelerate",
     "bitsandbytes",
-    "PIL",
-    "PIL.Image",
     "numpy",
     "cv2",
     "sounddevice",
