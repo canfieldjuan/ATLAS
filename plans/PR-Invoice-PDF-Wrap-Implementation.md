@@ -61,9 +61,9 @@ Max files: 7
 - Acceptance criteria (contract numbering), all in
   `tests/test_invoice_pdf.py`:
   - **C8, first.** `test_short_invoice_prints_every_string_where_main_did`
-    (`:194`). Committed with its fixture before any renderer change
-    (52af09fb7), where it passed on main's renderer. It passes unchanged on
-    this one.
+    (`:194`). It is this branch's first commit, with its fixture and no
+    renderer change, and it passed there on main's renderer. It passes
+    unchanged on this one.
   - **C1.** `test_long_descriptions_print_in_full` (`:329`).
   - **C2.** `test_wide_text_stays_inside_the_description_column` (`:346`).
   - **C3.**
@@ -214,7 +214,7 @@ Parked hardening: none.
 - The three-renderer comparison and the 14 mutation runs above.
 - One made-up invoice rendered and looked at, page by page: wrapped rows,
   the rule under each multi-line row, the wrapped Bill To block, and the
-  totals whole on page 2. It is attached to the PR.
+  totals whole on page 2. The operator has the file.
 - The ASCII check on Python files passed.
 - A private-data scan of the diff found no customer names, invoice numbers
   or amounts. Every invoice in the tests and the fixture is made up.
