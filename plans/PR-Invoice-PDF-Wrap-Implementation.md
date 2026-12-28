@@ -61,32 +61,35 @@ Max files: 7
 - Acceptance criteria (contract numbering), all in
   `tests/test_invoice_pdf.py`:
   - **C8, first.** `test_short_invoice_prints_every_string_where_main_did`
-    (`:194`). It is this branch's first commit, with its fixture and no
+    (`:249`). It is this branch's first commit, with its fixture and no
     renderer change, and it passed there on main's renderer. It passes
     unchanged on this one.
-  - **C1.** `test_long_descriptions_print_in_full` (`:329`).
-  - **C2.** `test_wide_text_stays_inside_the_description_column` (`:346`).
+  - **C1.** `test_long_descriptions_print_in_full` (`:384`).
+  - **C2.** `test_wide_text_stays_inside_the_description_column` (`:401`).
   - **C3.**
     `test_row_is_as_tall_as_its_description_and_other_cells_sit_on_its_first_line`
-    (`:362`).
-  - **C4.** `test_rows_that_fit_on_a_page_are_never_split` (`:384`) and
-    `test_one_line_rows_take_as_many_pages_as_before` (`:409`).
-  - **C5.** `test_row_taller_than_a_page_is_split_between_lines` (`:421`).
+    (`:417`).
+  - **C4.** `test_rows_that_fit_on_a_page_are_never_split` (`:439`) and
+    `test_one_line_rows_take_as_many_pages_as_before` (`:464`).
+  - **C5.** `test_row_taller_than_a_page_is_split_between_lines` (`:476`).
   - **P2/P3 boundary, added.**
     `test_tallest_row_that_fits_a_page_moves_whole_and_one_line_more_is_split`
-    (`:451`): 38 lines move whole, 39 are split.
-  - **C6.** `test_bill_to_values_wrap_inside_the_block` (`:470`).
-  - **C7.** `test_totals_are_never_split_across_pages` (`:501`), for 28 to
+    (`:506`): 38 lines move whole, 39 are split.
+  - **C6.** `test_bill_to_values_wrap_inside_the_block` (`:525`).
+  - **C7.** `test_totals_are_never_split_across_pages` (`:556`), for 28 to
     34 rows at two starting heights. One case leaves room for the four
     lines but not the gap above them.
   - **C9.** `test_any_description_text_renders_whole_and_inside_its_column`
-    (`:566`) and `test_any_bill_to_text_renders_whole_and_inside_the_block`
-    (`:586`), over the 15 text classes. Where the printed lines do not
+    (`:621`) and `test_any_bill_to_text_renders_whole_and_inside_the_block`
+    (`:641`), over the 15 text classes. Where the printed lines do not
     depend on the column's width, the test asserts the exact lines.
   - **C10.** The 11 earlier tests in this file and
     `test_pdf_artifact_service_tracks_every_renderer_field_without_delivery_imports`
     (`tests/test_commercial_billing_approvals.py:2739`), unmodified.
 - The file against three renderers, in a scratch copy:
+
+  The three rows were measured on the 89 tests the file had before the
+  import test described under Intentional was added.
 
   | Renderer | Result |
   |---|---|
@@ -180,6 +183,14 @@ reminders) and the invoicing MCP servers (send, export). Operator steps.
 
 ## Intentional
 
+- **The test file imports pypdf through a small helper.** 27 other test
+  files put a mock under `PIL` in `sys.modules` while they are collected,
+  and pypdf reads `PIL.__version__` on import. In the full suite that made
+  this whole file fail to collect (the first unit-gate run on this PR). The
+  helper sets the mock entries aside for the import and puts them back
+  exactly. `test_this_file_imports_after_another_test_file_stubs_pil`
+  (`:53`) proves both halves in a fresh interpreter. The stubbing itself is
+  the upstream cause and is not changed here; see Deferred.
 - **`requirements.unit_gate.txt`, not `requirements.txt`.** pypdf is a
   test-only reader. The file already holds test-only pins.
 - **The nightly backstop installs that file too.** It runs the whole unit
@@ -192,6 +203,9 @@ reminders) and the invoicing MCP servers (send, export). Operator steps.
 
 ## Deferred
 
+- 27 test files stub `PIL` (and other installed packages) in `sys.modules`
+  at import time, so what a later file imports depends on collection
+  order. Removing those stubs is its own slice across those files.
 - From the contract: the table heading and invoice number on later pages;
   the line-item date and the tax label; a length limit at the writers.
 - **Found while testing, and the same on main:** when Bill To has only a
@@ -205,7 +219,10 @@ Parked hardening: none.
 
 ## Verification
 
-- `tests/test_invoice_pdf.py`: 89 passed, with pypdf 7.4.2 from a scratch
+- `tests/test_invoice_pdf.py`: 90 passed alone, and 156 passed in either
+  order with `tests/test_b2b_churn_mcp.py`, one of the files that stubs
+  `PIL`. With a plain `from pypdf import PdfReader` the import test fails.
+  Run with pypdf 7.4.2 from a scratch
   install. The shared virtualenv does not have pypdf yet.
 - The twelve test files that touch the renderer, without database-bound
   tests: 592 passed, 152 skipped.
@@ -226,8 +243,8 @@ Parked hardening: none.
 | `.github/workflows/atlas_invoicing_checks.yml` | 4 |
 | `.github/workflows/repo_wide_unit_backstop.yml` | 2 |
 | `atlas_brain/services/invoice_pdf.py` | 99 |
-| `plans/PR-Invoice-PDF-Wrap-Implementation.md` | 233 |
+| `plans/PR-Invoice-PDF-Wrap-Implementation.md` | 250 |
 | `requirements.unit_gate.txt` | 1 |
 | `tests/fixtures/invoice_pdf_layout_main.json` | 114 |
-| `tests/test_invoice_pdf.py` | 508 |
-| **Total** | **961** |
+| `tests/test_invoice_pdf.py` | 563 |
+| **Total** | **1033** |
