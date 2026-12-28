@@ -9,23 +9,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 # ---------------------------------------------------------------------------
-# Pre-mock heavy deps before importing the task module
-# ---------------------------------------------------------------------------
-
-
-for _mod in (
-    "torch", "torchaudio", "transformers",
-    "numpy", "cv2", "sounddevice", "soundfile",
-    "nemo.collections", "nemo.collections.asr",
-    "nemo.collections.asr.models",
-    "playwright", "playwright.async_api",
-    "playwright_stealth",
-    "curl_cffi", "curl_cffi.requests",
-):
-    sys.modules.setdefault(_mod, MagicMock())
-
-
-# ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 

@@ -5,26 +5,6 @@ All external dependencies (DB pool, Directus HTTP, Gmail/Resend, GPU packages)
 are mocked so these tests run without any real services or GPU hardware.
 """
 
-import sys
-from unittest.mock import MagicMock
-
-# ---------------------------------------------------------------------------
-# Mock heavy/unavailable dependencies at import time.
-# The following packages are only present in the full GPU runtime environment;
-# they are not installed in the unit-test sandbox.  Registering them as
-# MagicMocks before any atlas_brain import prevents the ImportError cascade
-# through services/__init__.py and tools/__init__.py.
-# ---------------------------------------------------------------------------
-for _heavy_mod in [
-    "torch",                     # PyTorch - GPU runtime only
-    "transformers",              # HuggingFace transformers - GPU runtime only
-    "numpy",                     # NumPy - required by sentence-transformers/embedding
-    "sentence_transformers",     # Semantic embedding - GPU runtime only
-    "llama_cpp",                 # llama.cpp LLM backend - GPU runtime only
-    "dateparser",                # Date parsing library - not installed in test env
-]:
-    sys.modules.setdefault(_heavy_mod, MagicMock())
-
 import json
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch

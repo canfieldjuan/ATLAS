@@ -7,28 +7,13 @@ Covers:
 - tenant report prior-archetype enrichment
 """
 
-import sys
 import json
 from datetime import date, datetime
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
-# Pre-mock heavy deps before importing task modules
-# asyncpg needs a real exception class for `except UndefinedTableError`
-
-
-for _mod in (
-    "torch", "torchaudio", "transformers",
-    "numpy", "cv2", "sounddevice", "soundfile",
-    "nemo.collections", "nemo.collections.asr",
-    "nemo.collections.asr.models",
-    "playwright", "playwright.async_api",
-    "playwright_stealth",
-    "curl_cffi", "curl_cffi.requests",
-):
-    sys.modules.setdefault(_mod, MagicMock())
 
 from atlas_brain.autonomous.tasks.b2b_churn_intelligence import (
     _build_vendor_comparison_summary,

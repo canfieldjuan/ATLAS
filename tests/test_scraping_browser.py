@@ -1,28 +1,8 @@
 """Tests for Playwright stealth browser wrapper and proxy parsing."""
 
-import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-
-# ---------------------------------------------------------------------------
-# Pre-mock heavy deps
-# ---------------------------------------------------------------------------
-for _mod in (
-    "torch", "torchaudio", "transformers",
-    "numpy", "cv2", "sounddevice", "soundfile",
-    "nemo.collections", "nemo.collections.asr",
-    "nemo.collections.asr.models",
-    "curl_cffi", "curl_cffi.requests",
-):
-    sys.modules.setdefault(_mod, MagicMock())
-
-# Mock playwright + playwright_stealth at module level
-_mock_pw = MagicMock()
-_mock_pw_stealth = MagicMock()
-sys.modules.setdefault("playwright", _mock_pw)
-sys.modules.setdefault("playwright.async_api", _mock_pw)
-sys.modules.setdefault("playwright_stealth", _mock_pw_stealth)
 
 
 # ---------------------------------------------------------------------------

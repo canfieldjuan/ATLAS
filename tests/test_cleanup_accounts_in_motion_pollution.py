@@ -5,17 +5,6 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 
-for _mod in (
-    "torch", "torchaudio", "transformers",
-    "numpy", "cv2", "sounddevice", "soundfile",
-    "nemo.collections", "nemo.collections.asr",
-    "nemo.collections.asr.models",
-    "playwright", "playwright.async_api",
-    "playwright_stealth",
-    "curl_cffi", "curl_cffi.requests",
-):
-    sys.modules.setdefault(_mod, MagicMock())
-
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))

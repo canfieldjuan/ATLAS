@@ -1,12 +1,16 @@
-"""Test files must not stub modules that are always real, or that nothing imports.
+"""Test files must not decide for the whole process whether a module is real or fake.
 
-``tests/conftest.py`` imports the real ``asyncpg`` and the real MCP SDK before
-any test file is collected, and the SDK brings its own HTTP stack with it. A
-``sys.modules.setdefault(name, MagicMock())`` for one of those names can never
-take effect, so it only tells the reader that a fake is in play when the code
-under test is running against the real package. The other names are packages
-no code imports, and ``pytrends``, which one task imports through importlib
-and which the tests that reach that import patch for their own duration.
+``tests/conftest.py`` decides once, before any test file is collected:
+
+- it imports the real ``asyncpg``, MCP SDK (which brings its HTTP stack),
+  ``numpy`` and ``dateparser``, so a ``sys.modules.setdefault(name, MagicMock())``
+  for one of those names can never take effect and only misleads the reader;
+- it installs a MagicMock for every name in ``FAKED_FOR_THE_RUN``, so a second
+  per-file stub is either a no-op or a silent override of the shared fake.
+
+The other names are packages no code imports, and ``pytrends``, which one task
+imports through importlib and which the tests that reach that import patch for
+their own duration.
 
 Entries made inside ``patch.dict(sys.modules, ...)`` are not covered: they are
 undone when the block exits.
@@ -15,20 +19,37 @@ undone when the block exits.
 from __future__ import annotations
 
 import ast
+import sys
 from pathlib import Path
+from unittest.mock import Mock
+
+from tests.conftest import FAKED_FOR_THE_RUN
 
 TESTS_DIR = Path(__file__).resolve().parent
 
 # Loaded for real before collection (directly, or by the MCP SDK import).
 ALWAYS_REAL = frozenset(
-    {"asyncpg", "httpx", "httpx_sse", "sse_starlette", "anyio", "uvicorn", "starlette", "pydantic_settings"}
+    {
+        "asyncpg",
+        "httpx",
+        "httpx_sse",
+        "sse_starlette",
+        "anyio",
+        "uvicorn",
+        "starlette",
+        "pydantic_settings",
+        "numpy",
+        "dateparser",
+    }
 )
+# A MagicMock for the whole run, installed by conftest.
+FAKED = frozenset(name.split(".")[0] for name in FAKED_FOR_THE_RUN)
 # Imported by no code outside tests.
 UNUSED = frozenset({"accelerate", "bitsandbytes"})
 # Imported by one task through importlib. A test that reaches that import
 # patches it for its own duration; nothing needs it for the whole process.
 PATCH_PER_TEST = frozenset({"pytrends"})
-DEAD_STUB_PACKAGES = ALWAYS_REAL | UNUSED | PATCH_PER_TEST
+DEAD_STUB_PACKAGES = ALWAYS_REAL | FAKED | UNUSED | PATCH_PER_TEST
 
 
 def _is_sys_modules(node: ast.AST) -> bool:
@@ -96,18 +117,35 @@ def test_no_test_file_stubs_a_dead_module_name():
         if path == Path(__file__).resolve():
             continue
         found = dead_stubs(path.read_text(encoding="utf-8"))
+        if path == TESTS_DIR / "conftest.py":
+            # The one place that may install a fake, and only the listed names.
+            found = [(line, name) for line, name in found if name not in FAKED_FOR_THE_RUN]
         if found:
             offenders[str(path.relative_to(TESTS_DIR))] = found
     assert offenders == {}
+
+
+def test_conftest_decided_real_or_fake_before_this_file_was_imported():
+    for name in FAKED_FOR_THE_RUN:
+        assert isinstance(sys.modules.get(name), Mock), name
+    for name in ALWAYS_REAL & {"asyncpg", "numpy", "dateparser", "httpx", "starlette"}:
+        module = sys.modules.get(name)
+        assert module is not None, name
+        assert not isinstance(module, Mock), name
+
+
+def test_always_real_and_faked_do_not_overlap():
+    assert ALWAYS_REAL & FAKED == frozenset()
+    assert {"torch", "transformers", "cv2", "curl_cffi", "playwright", "nemo"} <= FAKED
 
 
 def test_scan_reports_each_stub_shape():
     source = (
         "import sys\n"
         "from unittest.mock import MagicMock\n"
-        "for name in ['torch', 'asyncpg', 'asyncpg.exceptions']:\n"
+        "for name in ['mcp', 'asyncpg', 'asyncpg.exceptions']:\n"
         "    sys.modules.setdefault(name, MagicMock())\n"
-        "_MODS = ('pytrends', 'numpy')\n"
+        "_MODS = ('pytrends', 'numpy', 'nemo.collections.asr')\n"
         "for name in _MODS:\n"
         "    sys.modules[name] = MagicMock()\n"
         "sys.modules.setdefault('httpx', MagicMock())\n"
@@ -116,6 +154,8 @@ def test_scan_reports_each_stub_shape():
     assert dead_stubs(source) == [
         (3, "asyncpg"),
         (3, "asyncpg.exceptions"),
+        (6, "nemo.collections.asr"),
+        (6, "numpy"),
         (6, "pytrends"),
         (8, "httpx"),
         (9, "uvicorn"),
@@ -126,7 +166,7 @@ def test_scan_ignores_scoped_patches_other_packages_and_lookalikes():
     source = (
         "import sys\n"
         "from unittest.mock import MagicMock, patch\n"
-        "for name in ['torch', 'cv2', 'asyncpg_helpers', 'httpx2']:\n"
+        "for name in ['mcp.server', 'atlas_brain.api', 'asyncpg_helpers', 'httpx2', 'torchvision']:\n"
         "    sys.modules.setdefault(name, MagicMock())\n"
         "for name in ['asyncpg', 'httpx']:\n"
         "    print(name)\n"
@@ -148,7 +188,7 @@ def test_scan_checks_every_value_bound_to_a_looped_name():
         "_MODS = ('asyncpg',)\n"
         "for name in _MODS:\n"
         "    sys.modules.setdefault(name, MagicMock())\n"
-        "_MODS = ('torch',)\n"
+        "_MODS = ('mcp',)\n"
     )
     assert dead_stubs(reassigned) == [(4, "asyncpg")]
     shadowed = (
@@ -158,14 +198,14 @@ def test_scan_checks_every_value_bound_to_a_looped_name():
         "for name in _MODS:\n"
         "    sys.modules.setdefault(name, MagicMock())\n"
         "def helper():\n"
-        "    _MODS = ('torch',)\n"
+        "    _MODS = ('mcp',)\n"
         "    return _MODS\n"
     )
     assert dead_stubs(shadowed) == [(4, "httpx")]
     extended = (
         "import sys\n"
         "from unittest.mock import MagicMock\n"
-        "_MODS = ['torch']\n"
+        "_MODS = ['mcp']\n"
         "_MODS += ['pytrends.request']\n"
         "for name in _MODS:\n"
         "    sys.modules[name] = MagicMock()\n"

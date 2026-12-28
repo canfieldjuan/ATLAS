@@ -1,20 +1,8 @@
 import json
-import sys
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
-
-sys.modules.setdefault("torch", MagicMock())
-
-
-_curl_cffi = MagicMock()
-_curl_cffi_requests = MagicMock()
-_curl_cffi_requests.AsyncSession = MagicMock()
-_curl_cffi_requests.Response = MagicMock()
-_curl_cffi.requests = _curl_cffi_requests
-sys.modules.setdefault("curl_cffi", _curl_cffi)
-sys.modules.setdefault("curl_cffi.requests", _curl_cffi_requests)
 
 
 @pytest.mark.asyncio

@@ -9,7 +9,9 @@ Provides fixtures for:
 
 import asyncio
 import os
+import sys
 from pathlib import Path
+from unittest.mock import MagicMock
 from uuid import UUID, uuid4
 
 import pytest
@@ -86,6 +88,43 @@ try:
     import mcp.server.fastmcp.exceptions  # noqa: F401
 except ModuleNotFoundError:
     pass
+
+# numpy and dateparser are used for real by tests and by the code under test.
+# Loading them here keeps that true for any selection of test files.
+try:
+    import dateparser  # noqa: F401
+    import numpy  # noqa: F401
+except ModuleNotFoundError:
+    pass
+
+# GPU, audio, browser and scraping packages that unit tests never run for real.
+# Each name is a MagicMock for the whole run, whether or not the package is
+# installed, so a test sees the same module alone, in a selected subset or in
+# the full suite. Test files used to install these themselves with
+# sys.modules.setdefault, which made the first file collected decide for every
+# other file. A test that needs different behaviour from one of them patches it
+# for its own duration with patch.dict(sys.modules, ...).
+# tests/test_no_dead_module_stubs.py checks this list and forbids per-file stubs.
+FAKED_FOR_THE_RUN = (
+    "torch",
+    "torchaudio",
+    "transformers",
+    "sentence_transformers",
+    "llama_cpp",
+    "cv2",
+    "sounddevice",
+    "soundfile",
+    "nemo.collections",
+    "nemo.collections.asr",
+    "nemo.collections.asr.models",
+    "curl_cffi",
+    "curl_cffi.requests",
+    "playwright",
+    "playwright.async_api",
+    "playwright_stealth",
+)
+for _name in FAKED_FOR_THE_RUN:
+    sys.modules[_name] = MagicMock(name=_name)
 
 
 _SELF_POOL_LIVE_FILES = {

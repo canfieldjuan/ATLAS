@@ -1,26 +1,10 @@
 import importlib
 import json
-import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-for _mod in (
-    "torch",
-    "torchaudio",
-    "transformers",
-    "numpy",
-    "cv2",
-    "sounddevice",
-    "soundfile",
-    "playwright",
-    "playwright.async_api",
-    "playwright_stealth",
-    "curl_cffi",
-    "curl_cffi.requests",
-):
-    sys.modules.setdefault(_mod, MagicMock())
 
 webhook_dispatcher = importlib.import_module("atlas_brain.services.b2b.webhook_dispatcher")
 

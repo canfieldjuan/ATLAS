@@ -6,7 +6,6 @@ and executive source list config parsing.
 """
 
 import json
-import sys
 from datetime import date, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -14,22 +13,6 @@ from uuid import uuid4
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-
-# ---------------------------------------------------------------------------
-# Pre-mock heavy deps before importing the task module
-# ---------------------------------------------------------------------------
-
-
-for _mod in (
-    "torch", "torchaudio", "transformers",
-    "numpy", "cv2", "sounddevice", "soundfile",
-    "nemo.collections", "nemo.collections.asr",
-    "nemo.collections.asr.models",
-    "playwright", "playwright.async_api",
-    "playwright_stealth",
-    "curl_cffi", "curl_cffi.requests",
-):
-    sys.modules.setdefault(_mod, MagicMock())
 
 import atlas_brain.autonomous.tasks.b2b_churn_intelligence as churn_intel_mod
 import atlas_brain.autonomous.tasks.b2b_churn_reports as churn_reports_mod

@@ -1,26 +1,12 @@
 """Regression tests for pool-backed comparison report helpers."""
 
 import json
-import sys
 from datetime import date, datetime, timezone
 from uuid import uuid4
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 
-# Pre-mock heavy deps before importing task modules.
-
-
-for _mod in (
-    "torch", "torchaudio", "transformers",
-    "numpy", "cv2", "sounddevice", "soundfile",
-    "nemo.collections", "nemo.collections.asr",
-    "nemo.collections.asr.models",
-    "playwright", "playwright.async_api",
-    "playwright_stealth",
-    "curl_cffi", "curl_cffi.requests",
-):
-    sys.modules.setdefault(_mod, MagicMock())
 
 import atlas_brain.autonomous.tasks.b2b_churn_intelligence as mod
 import atlas_brain.autonomous.tasks._b2b_shared as shared_mod

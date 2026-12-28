@@ -1,7 +1,6 @@
 """Tests for the dashboard accounts-in-motion endpoint."""
 
 import importlib
-import sys
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -15,22 +14,6 @@ from pydantic import ValidationError
 
 from atlas_brain.auth.dependencies import AuthUser, require_auth
 
-
-for _mod in (
-    "torch",
-    "torchaudio",
-    "transformers",
-    "numpy",
-    "cv2",
-    "sounddevice",
-    "soundfile",
-    "playwright",
-    "playwright.async_api",
-    "playwright_stealth",
-    "curl_cffi",
-    "curl_cffi.requests",
-):
-    sys.modules.setdefault(_mod, MagicMock())
 
 b2b_dashboard = importlib.import_module("atlas_brain.api.b2b_dashboard")
 
