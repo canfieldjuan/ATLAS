@@ -41,6 +41,7 @@ conftest later made part of each list inert without the lists being trimmed.
 
 Ownership lane: testing/unit-gate
 Slice phase: Workflow/process
+Max files: 58
 
 1. The dead names are removed from the stub lists, `setdefault` calls and
    `if ... not in sys.modules` blocks of 56 test files, with the mock objects
@@ -215,7 +216,7 @@ Parked hardening: none.
 
 | File | LOC |
 |---|---:|
-| `plans/PR-Test-Module-Stub-Cleanup.md` | 276 |
+| `plans/PR-Test-Module-Stub-Cleanup.md` | 277 |
 | `tests/test_accounts_in_motion.py` | 10 |
 | `tests/test_archetype_propagation.py` | 10 |
 | `tests/test_b2b_battle_card_governance.py` | 13 |
@@ -273,4 +274,4 @@ Parked hardening: none.
 | `tests/test_twitter_parser.py` | 2 |
 | `tests/test_vendor_onboarding_scrape.py` | 8 |
 | `tests/test_vendor_target_selection.py` | 8 |
-| **Total** | **900** |
+| **Total** | **901** |
