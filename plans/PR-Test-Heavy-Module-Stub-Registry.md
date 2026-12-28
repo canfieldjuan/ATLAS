@@ -209,3 +209,35 @@ Parked hardening: none.
 
 | File | LOC |
 |---|---:|
+| `plans/PR-Test-Heavy-Module-Stub-Registry.md` | 211 |
+| `tests/conftest.py` | 39 |
+| `tests/test_accounts_in_motion.py` | 15 |
+| `tests/test_archetype_propagation.py` | 17 |
+| `tests/test_b2b_battle_card_governance.py` | 14 |
+| `tests/test_b2b_churn_mcp.py` | 16 |
+| `tests/test_b2b_contract_expansion.py` | 15 |
+| `tests/test_b2b_dashboard_accounts_in_motion.py` | 17 |
+| `tests/test_b2b_dashboard_webhooks.py` | 17 |
+| `tests/test_b2b_gap_fixes.py` | 14 |
+| `tests/test_b2b_intelligence_validation.py` | 17 |
+| `tests/test_b2b_keyword_signal.py` | 17 |
+| `tests/test_b2b_pool_compression.py` | 15 |
+| `tests/test_b2b_pool_report_helpers.py` | 16 |
+| `tests/test_b2b_report_migration.py` | 15 |
+| `tests/test_b2b_signals_mcp_inputs.py` | 12 |
+| `tests/test_b2b_source_impact.py` | 18 |
+| `tests/test_b2b_synthesis_reader.py` | 19 |
+| `tests/test_b2b_webhook_dispatcher.py` | 16 |
+| `tests/test_battle_card_reasoning_adapter.py` | 15 |
+| `tests/test_challenger_brief.py` | 13 |
+| `tests/test_cleanup_accounts_in_motion_pollution.py` | 11 |
+| `tests/test_consumer_rewiring.py` | 16 |
+| `tests/test_g2_parser.py` | 15 |
+| `tests/test_getapp_parser.py` | 9 |
+| `tests/test_mcp_servers.py` | 20 |
+| `tests/test_no_dead_module_stubs.py` | 72 |
+| `tests/test_scraping_browser.py` | 20 |
+| `tests/test_structured_review_parser_supplements.py` | 14 |
+| `tests/test_trustpilot_parser.py` | 8 |
+| `tests/test_twitter_parser.py` | 9 |
+| **Total** | **742** |
