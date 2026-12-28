@@ -209,7 +209,7 @@ Parked hardening: none.
 
 | File | LOC |
 |---|---:|
-| `plans/PR-Test-Heavy-Module-Stub-Registry.md` | 211 |
+| `plans/PR-Test-Heavy-Module-Stub-Registry.md` | 243 |
 | `tests/conftest.py` | 39 |
 | `tests/test_accounts_in_motion.py` | 15 |
 | `tests/test_archetype_propagation.py` | 17 |
@@ -240,4 +240,4 @@ Parked hardening: none.
 | `tests/test_structured_review_parser_supplements.py` | 14 |
 | `tests/test_trustpilot_parser.py` | 8 |
 | `tests/test_twitter_parser.py` | 9 |
-| **Total** | **742** |
+| **Total** | **774** |
