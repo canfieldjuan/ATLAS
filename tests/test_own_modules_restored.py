@@ -151,6 +151,35 @@ def test_submodule_first_imported_under_a_replaced_package_is_dropped(probe_pack
     assert not hasattr(package, "late")
 
 
+def test_late_import_is_kept_when_only_the_package_binding_was_repaired(
+    tmp_path, monkeypatch
+):
+    """Real imports: the package object survives, so its late import must too."""
+    top = "extracted_probe_real"
+    package_dir = tmp_path / top / "pkg"
+    package_dir.mkdir(parents=True)
+    (tmp_path / top / "__init__.py").write_text("")
+    (package_dir / "__init__.py").write_text("")
+    (package_dir / "late.py").write_text("VALUE = 1\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    try:
+        top_module = importlib.import_module(top)
+        package = importlib.import_module(top + ".pkg")
+        before = own_modules()
+        del top_module.pkg
+        late = importlib.import_module(top + ".pkg.late")
+
+        assert restore_own_modules(before) == [top + ".pkg"]
+
+        assert top_module.pkg is package
+        assert sys.modules[top + ".pkg.late"] is late
+        assert importlib.import_module(top + ".pkg.late") is late
+        assert package.late is late
+    finally:
+        for name in [n for n in sys.modules if n == top or n.startswith(top + ".")]:
+            del sys.modules[name]
+
+
 def test_modules_outside_the_owned_prefixes_are_not_tracked():
     assert "json" not in own_modules()
     assert "pytest" not in own_modules()

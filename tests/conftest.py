@@ -236,13 +236,17 @@ def restore_own_modules(before: dict) -> list[str]:
     dropped. The import system bound it as an attribute of the replacement,
     not of the package put back here, so leaving it would give a module that
     ``sys.modules`` has and its own package does not. The next import loads
-    it against the real package.
+    it against the real package. A package whose module object never changed
+    (only its binding on its own parent was repaired) keeps its late imports:
+    they are bound to that same package object.
     """
     restored = []
     for name, (module, _binding) in before.items():
         if sys.modules.get(name) is not module:
             sys.modules[name] = module
             restored.append(name)
+    # Only these had another module object (or none) standing in for them.
+    replaced = tuple(name + "." for name in restored)
     # Bindings second: every parent package is the original again by now.
     for name, (module, binding) in before.items():
         parent_name, _, child = name.rpartition(".")
@@ -258,13 +262,12 @@ def restore_own_modules(before: dict) -> list[str]:
                 restored.append(name)
         elif getattr(current, "__name__", None) == name and current is not module:
             del namespace[child]
-    if restored:
-        under_restored = tuple(name + "." for name in restored)
+    if replaced:
         for name in list(sys.modules):
             if (
                 name.startswith(OWN_PACKAGE_PREFIXES)
                 and name not in before
-                and name.startswith(under_restored)
+                and name.startswith(replaced)
             ):
                 del sys.modules[name]
     return restored

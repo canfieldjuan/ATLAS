@@ -57,11 +57,11 @@
   "atlas_brain/api/b2b_dashboard.py": {
     "counts": {
       "HEURISTIC_COMMENT": 1,
-      "INTERNAL_MOCK": 70,
+      "INTERNAL_MOCK": 80,
       "SWALLOWED_EXCEPT": 6,
       "UNGUARDED_INDEX": 13
     },
-    "score": 317
+    "score": 357
   },
   "atlas_brain/api/b2b_evidence.py": {
     "counts": {

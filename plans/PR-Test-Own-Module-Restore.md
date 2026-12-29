@@ -47,7 +47,7 @@ Diff-budget override: the code change is 280 added lines (a 98-line fixture and 
 
 Ownership lane: testing/unit-gate
 Slice phase: Workflow/process
-Max files: 5
+Max files: 6
 
 1. `tests/conftest.py` gains `own_modules`, `restore_own_modules` and the
    autouse fixture `_restore_own_modules`.
@@ -57,6 +57,9 @@ Max files: 5
    the fixture is wired in.
 4. `tests/unit_gate_baseline.txt` loses two entries: tests that failed in the
    full suite only because of a leaked module and now pass.
+5. `tests/maturity_sweep/baseline_atlas_brain_api.json` records ten internal
+   mocks of `atlas_brain/api/b2b_dashboard.py` that the sweep could not see
+   before (see Intentional).
 
 ### Review Contract
 
@@ -90,6 +93,7 @@ N/A - no deployed configuration is read or changed.
 
 - `plans/PR-Test-Own-Module-Restore.md`
 - `tests/conftest.py`
+- `tests/maturity_sweep/baseline_atlas_brain_api.json`
 - `tests/test_b2b_source_impact.py`
 - `tests/test_own_modules_restored.py`
 - `tests/unit_gate_baseline.txt`
@@ -111,7 +115,10 @@ snapshot before a test and calls `restore_own_modules` after it:
    replacement module.
 3. A submodule first imported while its package was replaced is dropped. It
    was bound to the replacement, not to the package just put back; the next
-   import loads it against the real one.
+   import loads it against the real one. Only a package whose module object
+   was replaced or removed counts here. A package that only had its binding
+   on its own parent repaired is the same object as before, so a submodule
+   imported under it during the test is correctly bound and is kept.
 
 Modules first imported during the test are otherwise left alone: a first
 import is not a replacement.
@@ -134,6 +141,14 @@ unchanged.
   environment where `atlas_brain.api` cannot be imported. The file imports
   `atlas_brain.mcp.b2b.pipeline` and other `atlas_brain` modules
   unconditionally a few lines later, so it never ran in such an environment.
+- **The maturity-sweep baseline for `b2b_dashboard.py` grows by ten internal
+  mocks (score 317 to 357).** No mock is added: the diff of
+  `tests/test_b2b_source_impact.py` adds or removes no `patch` or
+  `monkeypatch.setattr` line. The file's ten existing patches of
+  `b2b_dashboard` targeted a copy loaded by file path, which the sweep could
+  not attribute to the module. Now that the file imports the real module the
+  sweep counts them. The alternative, keeping the file-path load to hide them
+  from the sweep, is the defect this slice removes.
 - **The fourteen files keep their own reset code.** Removing it is cleanup
   with no behaviour change and would widen the diff to files this slice does
   not need to touch.
@@ -178,11 +193,16 @@ the package attribute was left deleted. Restoring the binding fixed all 29.
 
 Focused runs:
 
-- `tests/test_own_modules_restored.py`, `tests/test_b2b_source_impact.py` and
-  `tests/test_no_dead_module_stubs.py`: 35 passed.
-- Mutation: with the fixture's restore call removed,
-  `tests/test_own_modules_restored.py` gives 1 failed, 12 passed; the failure
-  is the wiring test.
+- `tests/test_own_modules_restored.py`: 14 passed.
+- Mutation: with the fixture's restore call removed, the wiring test in
+  `tests/test_own_modules_restored.py` fails and the rest pass.
+- Review fix (late import under a package whose binding alone was repaired):
+  a test with real imports from a temporary package; with the eviction rule
+  put back to "any restored name" it gives 1 failed, 13 passed. The files
+  that reset modules, with the three that failed under the earlier fixture
+  versions: 577 passed. The full suite was not re-run after this fix; the
+  change only narrows which late imports are dropped.
+- Maturity sweep for `atlas_brain/api` against the updated baseline: exit 0.
 - No new lint findings in the three test files. ASCII check: passed.
 - Cost: the full suite took 797 s on `origin/main` and 878 s on the branch in
   single runs on a shared workstation; two intermediate branch runs took 830
@@ -192,9 +212,10 @@ Focused runs:
 
 | File | LOC |
 |---|---:|
-| `plans/PR-Test-Own-Module-Restore.md` | 200 |
-| `tests/conftest.py` | 98 |
+| `plans/PR-Test-Own-Module-Restore.md` | 220 |
+| `tests/conftest.py` | 101 |
+| `tests/maturity_sweep/baseline_atlas_brain_api.json` | 4 |
 | `tests/test_b2b_source_impact.py` | 32 |
-| `tests/test_own_modules_restored.py` | 182 |
+| `tests/test_own_modules_restored.py` | 211 |
 | `tests/unit_gate_baseline.txt` | 2 |
-| **Total** | **514** |
+| **Total** | **570** |
