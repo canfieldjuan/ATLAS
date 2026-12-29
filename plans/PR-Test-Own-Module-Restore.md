@@ -196,8 +196,8 @@ Focused runs:
 
 | File | LOC |
 |---|---:|
-| `plans/PR-Test-Own-Module-Restore.md` | 204 |
+| `plans/PR-Test-Own-Module-Restore.md` | 203 |
 | `tests/conftest.py` | 101 |
 | `tests/test_own_modules_restored.py` | 211 |
 | `tests/unit_gate_baseline.txt` | 2 |
-| **Total** | **518** |
+| **Total** | **517** |
