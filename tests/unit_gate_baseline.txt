@@ -61,7 +61,6 @@ tests/test_mcp_servers.py::TestEmailMCPTools::test_send_email_provider_error
 tests/test_mcp_servers.py::TestIMAPEmailProvider::test_get_message_calls_executor
 tests/test_mcp_servers.py::TestIMAPEmailProvider::test_list_messages_calls_executor
 tests/test_mcp_servers.py::TestTwilioMCPTools::test_make_call_twilio_error
-tests/test_memory_quality.py::TestRepetitionDetection::test_exact_repeat_detected
 tests/test_monthly_invoice_generation.py::test_all_service_agreements_have_required_fields
 tests/test_monthly_invoice_generation.py::test_approve_and_send_dry_run
 tests/test_monthly_invoice_generation.py::test_approve_and_send_skips_needs_hours_drafts

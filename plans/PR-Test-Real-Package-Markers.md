@@ -24,8 +24,9 @@ Deferred from #2595 and carried through #2596, #2597 and #2599. Two files in
   real packages.
 - Correct fix must touch/change: `tests/conftest.py` (the decision point) to
   offer one explicit switch; `pytest.ini` to register the marker;
-  `tests/test_memory_quality.py` to use it; the manual script moves out of
-  `tests/`.
+  `tests/test_memory_quality.py` so its repetition tests pass in the unit run
+  and can also run on the real model; the unit-gate baseline to drop the entry
+  that now passes; the manual script moves out of `tests/`.
 - Must not change: any file under `atlas_brain`; the list of faked names; what
   an ordinary run fakes.
 
@@ -37,24 +38,28 @@ Max files: 9
 
 1. A `real_packages` marker and an `ATLAS_TEST_REAL_PACKAGES=1` switch in
    conftest.
-2. `TestRepetitionDetection` carries the marker.
+2. `TestRepetitionDetection` runs in the unit suite on a stand-in for the
+   third-party model package; `TestRepetitionDetectionRealModel` runs the
+   same tests on the real model and carries the marker.
 3. `tests/test_voice_omni.py` moves to `scripts/voice_omni_smoke.py`,
    unchanged.
 4. `tests/maturity_sweep/baseline_scripts.json` records the moved script.
+5. One unit-gate baseline entry removed.
 
 ### Review Contract
 
 - Acceptance criteria:
-  1. In an ordinary run, and with the switch set to any value other than `1`,
-     the four `TestRepetitionDetection` tests are skipped with a reason that
-     names the switch, and every listed package is still a fake -- settled by
-     the run output and by the existing guard test.
-  2. With `ATLAS_TEST_REAL_PACKAGES=1` nothing is faked and the four tests
-     pass against the real model -- settled by a local run on CPU.
+  1. In an ordinary run the four `TestRepetitionDetection` tests pass, and
+     the one that was a known failure fails again if the detector's threshold
+     comparison is broken -- settled by the run output and a mutation.
+  2. In an ordinary run, and with the switch set to any value other than `1`,
+     the four `TestRepetitionDetectionRealModel` tests are skipped with a
+     reason that names the switch; with `ATLAS_TEST_REAL_PACKAGES=1` nothing
+     is faked and they pass against the real model -- settled by local runs.
   3. A `real_packages` test can never run against the fakes -- settled by a
      new marked test that asserts the switch is on and no listed name is a
      mock; if the skip stopped applying it would run and fail.
-  4. `tests/unit_gate_baseline.txt` is unchanged.
+  4. `tests/unit_gate_baseline.txt` shrinks by one entry and grows by none.
 - Reachability proof: the marker is applied in `pytest_collection_modifyitems`,
   which runs for every selection; the switch is read where the fakes are
   installed.
@@ -91,9 +96,18 @@ faked names. Off (the default): every listed name is a `MagicMock`, as before,
 and `pytest_collection_modifyitems` adds a skip to each item marked
 `real_packages`. On: no name is faked and marked items run.
 
-`TestRepetitionDetection` replaces its import probe with the marker, and calls
-`pytest.importorskip("sentence_transformers")` in setup so a machine without
-the package skips instead of erroring when the switch is on.
+`TestRepetitionDetection` drops its import probe. A fixture puts a small
+stand-in `sentence_transformers` package in `sys.modules` for the duration of
+each test (`patch.dict`, the scoped form conftest allows). Its model turns
+text into a normalised word-count vector: the same text gives the same vector,
+different words give a low score. The real embedding service loads that model
+and the real detector uses the service, so the cache, the threshold and the
+session isolation are exercised for real. The fixture puts the service's
+loaded model back as it found it.
+
+`TestRepetitionDetectionRealModel` subclasses it, carries the marker, and
+replaces only the package fixture: it uses the installed package
+(`pytest.importorskip`) and so the real model.
 
 `tests/test_no_dead_module_stubs.py` already asserts that every listed name is
 a mock; it now expects the opposite when the switch is on, and gains the marked
@@ -110,10 +124,14 @@ test described in criterion 3.
 - **The manual voice script is moved, not marked.** A file with no test
   function cannot carry a marker; it belongs with the other operator scripts.
   Its content is unchanged, including lint findings it already had.
-- **The unit-gate baseline entry for `test_exact_repeat_detected` stays.**
-  The gate accepts a removal only when the node passes for real in the unit
-  run; this one is now skipped there, so the first push, which removed it, was
-  rejected. It leaves the baseline when a job runs it against the real model.
+- **The repetition tests are not simply skipped in the unit run.** The unit
+  gate does not let a known failure become a skip: removing the entry needs a
+  real pass, and keeping it is reported as stale. Two pushes that tried each
+  were rejected. The stand-in is for the third-party model package only; no
+  Atlas function or class is patched.
+- **The fixture sets two private attributes of the embedding service.** The
+  service is a process-wide singleton with no reset; saving and restoring
+  `_model` and `_dimension` keeps another test's loaded model intact.
 - **One new entry in the scripts maturity baseline.** Every file under
   `scripts/` counts as sensitive, so the moved script is reported as having no
   test file. That was already true in `tests/`, where the sweep does not look.
@@ -125,9 +143,8 @@ test described in criterion 3.
 
 ## Deferred
 
-- A scheduled CI job that runs `-m real_packages` with cached model weights,
-  and with it the removal of the unit-gate baseline entry. Follow-up when a
-  runner with the weights is available.
+- A scheduled CI job that runs `-m real_packages` with cached model weights.
+  Follow-up when a runner with the weights is available.
 
 Parked hardening: none.
 
@@ -135,13 +152,15 @@ Parked hardening: none.
 
 Local, `tests/test_memory_quality.py` and `tests/test_no_dead_module_stubs.py`:
 
-- Ordinary run: 60 passed, 5 skipped; the skip reason names the switch. Same
-  with the unit selection (`-m "not integration and not e2e"`) and with the
-  switch set to `0`.
-- `ATLAS_TEST_REAL_PACKAGES=1 -m real_packages`, CPU only, model from the
-  local cache: 5 passed, 60 deselected.
-- `ATLAS_TEST_REAL_PACKAGES=1`, the whole guard file: 7 passed.
-- Scripts maturity sweep with the CI arguments: ratchet gate passed.
+- Ordinary run: 64 passed, 5 skipped; the skip reason names the switch.
+- The former baseline node alone
+  (`TestRepetitionDetection::test_exact_repeat_detected`): 1 passed.
+- Mutation, the detector's threshold comparison made never true: that node
+  fails (1 failed, 57 passed, 4 skipped in the memory-quality file). Restored.
+- `ATLAS_TEST_REAL_PACKAGES=1`, CPU only, model from the local cache, both
+  files: 69 passed, none skipped.
+- Maturity sweeps for `atlas_brain/memory`, `atlas_brain/services/embedding`
+  and `scripts` with the CI arguments: ratchet gate passed.
 - ASCII check: passed. Lint: no finding that is not already on main.
 
 ## Estimated diff size
