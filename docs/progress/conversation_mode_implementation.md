@@ -234,7 +234,7 @@ Flow:
 ### Existing Tests (Verified)
 
 - `tests/test_voice_pipeline_omni.py` - Tests high-level omni pipeline, no FrameProcessor mocking
-- `tests/test_voice_omni.py` - Tests omni service, no FrameProcessor dependency
+- `scripts/voice_omni_smoke.py` - Tests omni service, no FrameProcessor dependency
 - No existing unit tests for FrameProcessor (new tests needed in Phase 2)
 
 ---

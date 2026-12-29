@@ -274,21 +274,16 @@ class TestSessionState:
 
 
 # ---------------------------------------------------------------------------
-# TestRepetitionDetection -- skipped if sentence-transformers not installed
+# TestRepetitionDetection -- loads the real sentence-transformers model
 # ---------------------------------------------------------------------------
 
-try:
-    from sentence_transformers import SentenceTransformer
-    _HAS_ST = True
-except ImportError:
-    _HAS_ST = False
 
-
-@pytest.mark.skipif(not _HAS_ST, reason="sentence-transformers not installed")
+@pytest.mark.real_packages
 class TestRepetitionDetection:
     """Test repetition detection using embeddings."""
 
     def setup_method(self):
+        pytest.importorskip("sentence_transformers")
         self.detector = MemoryQualityDetector()
         # Ensure the embedding model is loaded
         from atlas_brain.services.embedding.sentence_transformer import get_embedding_service
