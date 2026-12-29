@@ -7,45 +7,8 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Annotated, Any, get_args, get_origin, get_type_hints
-from unittest.mock import MagicMock
 
 import pytest
-
-
-class _MockToolManager:
-    def __init__(self) -> None:
-        self._tools = {}
-
-
-class _MockFastMCP:
-    def __init__(self, *args, **kwargs) -> None:
-        self.settings = MagicMock()
-        self._tool_manager = _MockToolManager()
-        self.lifespan = kwargs.get("lifespan")
-
-    def tool(self, *args, **kwargs):
-        def _register(fn):
-            self._tool_manager._tools[fn.__name__] = fn
-            return fn
-
-        return _register
-
-    def custom_route(self, *args, **kwargs):
-        def _register(fn):
-            return fn
-
-        return _register
-
-    def streamable_http_app(self):
-        return object()
-
-    def run(self, **kwargs) -> None:
-        return None
-
-
-class _OAuthBase:
-    def __class_getitem__(cls, item):
-        return cls
 
 
 class _OAuthRecord:
@@ -56,77 +19,20 @@ class _OAuthRecord:
         return dict(self.__dict__)
 
 
-class _OAuthException(Exception):
-    pass
-
-
-class _ProviderTokenVerifier:
-    def __init__(self, provider) -> None:
-        self.provider = provider
-
-
-class _ClientRegistrationOptions:
-    def __init__(self, **kwargs) -> None:
-        self.__dict__.update(kwargs)
-
-
-class _AuthSettings:
-    def __init__(self, **kwargs) -> None:
-        self.__dict__.update(kwargs)
-
-
-class _TransportSecuritySettings:
-    def __init__(self, **kwargs) -> None:
-        self.__dict__.update(kwargs)
-
-
-sys.modules.setdefault("mcp", MagicMock())
-sys.modules.setdefault("mcp.server", MagicMock())
-_fastmcp_mod = MagicMock()
-_fastmcp_mod.FastMCP = _MockFastMCP
-sys.modules.setdefault("mcp.server.fastmcp", _fastmcp_mod)
-_auth_provider_mod = MagicMock()
-_auth_provider_mod.AccessToken = _OAuthRecord
-_auth_provider_mod.AuthorizationCode = _OAuthRecord
-_auth_provider_mod.AuthorizationParams = _OAuthRecord
-_auth_provider_mod.AuthorizeError = _OAuthException
-_auth_provider_mod.OAuthAuthorizationServerProvider = _OAuthBase
-_auth_provider_mod.ProviderTokenVerifier = _ProviderTokenVerifier
-_auth_provider_mod.RefreshToken = _OAuthRecord
-_auth_provider_mod.TokenError = _OAuthException
-_auth_provider_mod.construct_redirect_uri = lambda redirect_uri, **params: redirect_uri
-sys.modules.setdefault("mcp.server.auth.provider", _auth_provider_mod)
-_auth_settings_mod = MagicMock()
-_auth_settings_mod.AuthSettings = _AuthSettings
-_auth_settings_mod.ClientRegistrationOptions = _ClientRegistrationOptions
-sys.modules.setdefault("mcp.server.auth.settings", _auth_settings_mod)
-_transport_security_mod = MagicMock()
-_transport_security_mod.TransportSecuritySettings = _TransportSecuritySettings
-sys.modules.setdefault("mcp.server.transport_security", _transport_security_mod)
-_shared_auth_mod = MagicMock()
-_shared_auth_mod.OAuthClientInformationFull = _OAuthRecord
-_shared_auth_mod.OAuthToken = _OAuthRecord
-sys.modules.setdefault("mcp.shared.auth", _shared_auth_mod)
+from mcp.server.auth.provider import TokenError as _TokenError
 
 from atlas_brain.config import settings
 from atlas_brain.mcp import content_ops_marketer_verify_chatgpt_adapter_server as adapter
 from atlas_brain.mcp import content_ops_marketer_verify_server as verify
 from atlas_brain.mcp.auth import BearerAuthMiddleware
 
-# When the real SDK is installed the stub above is a no-op (conftest pre-imports
-# it), so the provider raises the SDK's own TokenError; resolve the expected
-# class from whatever module is actually loaded.
-_TokenError = sys.modules["mcp.server.auth.provider"].TokenError
-
 
 def _lifespan_passed_to(server):
     """The lifespan a FastMCP was constructed with.
 
-    The real SDK wraps it into the low-level server's `lifespan` closure; the
-    stub above keeps it as a plain attribute.
+    The SDK wraps it into the low-level server's `lifespan` closure.
     """
-    low = getattr(server, "_mcp_server", None)
-    wrapper = getattr(low, "lifespan", None) if low is not None else getattr(server, "lifespan", None)
+    wrapper = server._mcp_server.lifespan
     found: list = []
 
     def walk(obj, depth: int) -> None:

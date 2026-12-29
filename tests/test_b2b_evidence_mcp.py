@@ -1,29 +1,8 @@
 import json
-import sys
 from datetime import date, datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-
-
-class _MockFastMCP:
-    def __init__(self, *args, **kwargs):
-        self.settings = MagicMock()
-
-    def tool(self):
-        def _passthrough(fn):
-            return fn
-        return _passthrough
-
-    def run(self, **kwargs):
-        return None
-
-
-sys.modules.setdefault("mcp", MagicMock())
-sys.modules.setdefault("mcp.server", MagicMock())
-_fastmcp_mod = MagicMock()
-_fastmcp_mod.FastMCP = _MockFastMCP
-sys.modules.setdefault("mcp.server.fastmcp", _fastmcp_mod)
 
 import atlas_brain.mcp.b2b.evidence as evidence_mcp
 

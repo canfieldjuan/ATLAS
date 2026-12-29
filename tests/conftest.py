@@ -76,12 +76,11 @@ try:
 except ModuleNotFoundError:
     pass
 
-# Same discipline for the MCP SDK. Eight b2b/content-ops test modules install a
-# MagicMock "mcp.server.fastmcp" via sys.modules.setdefault so they can run
-# without the SDK; when the SDK is installed, importing it here first makes
-# those setdefaults no-ops, so every MCP test module collected later in the
-# same process imports the real package instead of a stub that has no
-# `exceptions`, `auth`, or `custom_route`.
+# Same discipline for the MCP SDK: every MCP test module imports the real
+# package. Test files used to install a MagicMock "mcp.server.fastmcp" with
+# sys.modules.setdefault; with the SDK loaded here first those were no-ops, and
+# they are now removed and forbidden by tests/test_no_dead_module_stubs.py.
+# The SDK is pinned in requirements.txt, which the unit gate installs.
 try:
     import mcp.server.auth.provider  # noqa: F401
     import mcp.server.fastmcp  # noqa: F401
