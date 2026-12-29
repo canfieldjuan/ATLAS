@@ -11,29 +11,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-
-class _MockFastMCP:
-    def __init__(self, *args, **kwargs):
-        self.settings = MagicMock()
-
-    def tool(self):
-        def _passthrough(fn):
-            return fn
-
-        return _passthrough
-
-    def run(self, **kwargs):
-        return None
-
-
-_mcp_mod = MagicMock()
-_mcp_server_mod = MagicMock()
-_fastmcp_mod = MagicMock()
-_fastmcp_mod.FastMCP = _MockFastMCP
-sys.modules.setdefault("mcp", _mcp_mod)
-sys.modules.setdefault("mcp.server", _mcp_server_mod)
-sys.modules.setdefault("mcp.server.fastmcp", _fastmcp_mod)
-
 import atlas_brain
 
 from atlas_brain.services.b2b.source_impact import (

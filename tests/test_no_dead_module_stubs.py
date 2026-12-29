@@ -4,7 +4,9 @@
 
 - it imports the real ``asyncpg``, MCP SDK (which brings its HTTP stack),
   ``numpy`` and ``dateparser``, so a ``sys.modules.setdefault(name, MagicMock())``
-  for one of those names can never take effect and only misleads the reader;
+  for one of those names can never take effect and only misleads the reader.
+  That includes ``mcp`` itself: a test of an MCP server runs against the SDK,
+  and its ``TokenError`` and other classes come from the SDK, not a stand-in;
 - it installs a MagicMock for every name in ``FAKED_FOR_THE_RUN``, so a second
   per-file stub is either a no-op or a silent override of the shared fake.
 
@@ -31,6 +33,7 @@ TESTS_DIR = Path(__file__).resolve().parent
 ALWAYS_REAL = frozenset(
     {
         "asyncpg",
+        "mcp",
         "httpx",
         "httpx_sse",
         "sse_starlette",
@@ -50,6 +53,23 @@ UNUSED = frozenset({"accelerate", "bitsandbytes"})
 # patches it for its own duration; nothing needs it for the whole process.
 PATCH_PER_TEST = frozenset({"pytrends"})
 DEAD_STUB_PACKAGES = ALWAYS_REAL | FAKED | UNUSED | PATCH_PER_TEST
+# Checked at run time: each must be the installed module, not a stand-in. The
+# MCP names are the ones test files used to replace with their own stand-ins.
+REAL_BEFORE_COLLECTION = (
+    "asyncpg",
+    "numpy",
+    "dateparser",
+    "httpx",
+    "starlette",
+    "mcp",
+    "mcp.server",
+    "mcp.server.fastmcp",
+    "mcp.server.fastmcp.exceptions",
+    "mcp.server.auth.provider",
+    "mcp.server.auth.settings",
+    "mcp.server.transport_security",
+    "mcp.shared.auth",
+)
 
 
 def _is_sys_modules(node: ast.AST) -> bool:
@@ -128,10 +148,11 @@ def test_no_test_file_stubs_a_dead_module_name():
 def test_conftest_decided_real_or_fake_before_this_file_was_imported():
     for name in FAKED_FOR_THE_RUN:
         assert isinstance(sys.modules.get(name), Mock), name
-    for name in ALWAYS_REAL & {"asyncpg", "numpy", "dateparser", "httpx", "starlette"}:
+    for name in REAL_BEFORE_COLLECTION:
         module = sys.modules.get(name)
         assert module is not None, name
         assert not isinstance(module, Mock), name
+        assert getattr(module, "__file__", None), name
 
 
 def test_always_real_and_faked_do_not_overlap():
@@ -143,7 +164,7 @@ def test_scan_reports_each_stub_shape():
     source = (
         "import sys\n"
         "from unittest.mock import MagicMock\n"
-        "for name in ['mcp', 'asyncpg', 'asyncpg.exceptions']:\n"
+        "for name in ['not_listed', 'asyncpg', 'mcp.server.fastmcp']:\n"
         "    sys.modules.setdefault(name, MagicMock())\n"
         "_MODS = ('pytrends', 'numpy', 'nemo.collections.asr')\n"
         "for name in _MODS:\n"
@@ -153,7 +174,7 @@ def test_scan_reports_each_stub_shape():
     )
     assert dead_stubs(source) == [
         (3, "asyncpg"),
-        (3, "asyncpg.exceptions"),
+        (3, "mcp.server.fastmcp"),
         (6, "nemo.collections.asr"),
         (6, "numpy"),
         (6, "pytrends"),
@@ -166,7 +187,7 @@ def test_scan_ignores_scoped_patches_other_packages_and_lookalikes():
     source = (
         "import sys\n"
         "from unittest.mock import MagicMock, patch\n"
-        "for name in ['mcp.server', 'atlas_brain.api', 'asyncpg_helpers', 'httpx2', 'torchvision']:\n"
+        "for name in ['not_listed.sub', 'atlas_brain.api', 'asyncpg_helpers', 'httpx2', 'torchvision', 'mcp_helpers']:\n"
         "    sys.modules.setdefault(name, MagicMock())\n"
         "for name in ['asyncpg', 'httpx']:\n"
         "    print(name)\n"
@@ -188,7 +209,7 @@ def test_scan_checks_every_value_bound_to_a_looped_name():
         "_MODS = ('asyncpg',)\n"
         "for name in _MODS:\n"
         "    sys.modules.setdefault(name, MagicMock())\n"
-        "_MODS = ('mcp',)\n"
+        "_MODS = ('not_listed',)\n"
     )
     assert dead_stubs(reassigned) == [(4, "asyncpg")]
     shadowed = (
@@ -198,14 +219,14 @@ def test_scan_checks_every_value_bound_to_a_looped_name():
         "for name in _MODS:\n"
         "    sys.modules.setdefault(name, MagicMock())\n"
         "def helper():\n"
-        "    _MODS = ('mcp',)\n"
+        "    _MODS = ('not_listed',)\n"
         "    return _MODS\n"
     )
     assert dead_stubs(shadowed) == [(4, "httpx")]
     extended = (
         "import sys\n"
         "from unittest.mock import MagicMock\n"
-        "_MODS = ['mcp']\n"
+        "_MODS = ['not_listed']\n"
         "_MODS += ['pytrends.request']\n"
         "for name in _MODS:\n"
         "    sys.modules[name] = MagicMock()\n"

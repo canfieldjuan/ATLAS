@@ -1,34 +1,8 @@
 import json
-import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
-
-
-for _heavy_mod in [
-    "mcp",
-    "mcp.server",
-]:
-    sys.modules.setdefault(_heavy_mod, MagicMock())
-
-
-class _MockFastMCP:
-    def __init__(self, *args, **kwargs):
-        self.settings = MagicMock()
-
-    def tool(self):
-        def _passthrough(fn):
-            return fn
-        return _passthrough
-
-    def run(self, **kwargs):
-        return None
-
-
-_fastmcp_mod = MagicMock()
-_fastmcp_mod.FastMCP = _MockFastMCP
-sys.modules.setdefault("mcp.server.fastmcp", _fastmcp_mod)
 
 import atlas_brain.mcp.b2b.scrape_targets as scrape_targets_mcp
 
