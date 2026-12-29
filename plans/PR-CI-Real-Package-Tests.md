@@ -98,5 +98,5 @@ Parked hardening: none.
 | File | LOC |
 |---|---:|
 | `.github/workflows/atlas_real_package_tests.yml` | 77 |
-| `plans/PR-CI-Real-Package-Tests.md` | 100 |
-| **Total** | **177** |
+| `plans/PR-CI-Real-Package-Tests.md` | 102 |
+| **Total** | **179** |
