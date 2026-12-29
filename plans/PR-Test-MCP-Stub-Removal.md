@@ -150,7 +150,7 @@ Parked hardening: none.
 
 | File | LOC |
 |---|---:|
-| `plans/PR-Test-MCP-Stub-Removal.md` | 154 |
+| `plans/PR-Test-MCP-Stub-Removal.md` | 164 |
 | `tests/conftest.py` | 11 |
 | `tests/test_b2b_churn_mcp.py` | 28 |
 | `tests/test_b2b_evidence_mcp.py` | 21 |
@@ -161,4 +161,4 @@ Parked hardening: none.
 | `tests/test_b2b_vendor_registry_mcp.py` | 22 |
 | `tests/test_mcp_content_ops_marketer_verify.py` | 100 |
 | `tests/test_no_dead_module_stubs.py` | 37 |
-| **Total** | **465** |
+| **Total** | **475** |
