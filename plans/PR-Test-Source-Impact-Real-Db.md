@@ -152,6 +152,6 @@ Atlas database):
 | File | LOC |
 |---|---:|
 | `.github/workflows/atlas_b2b_source_impact_checks.yml` | 80 |
-| `plans/PR-Test-Source-Impact-Real-Db.md` | 150 |
+| `plans/PR-Test-Source-Impact-Real-Db.md` | 157 |
 | `tests/test_b2b_source_impact.py` | 584 |
-| **Total** | **814** |
+| **Total** | **821** |
