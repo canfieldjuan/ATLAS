@@ -169,7 +169,7 @@ Local, `tests/test_memory_quality.py` and `tests/test_no_dead_module_stubs.py`:
 | File | LOC |
 |---|---:|
 | `docs/progress/conversation_mode_implementation.md` | 2 |
-| `plans/PR-Test-Real-Package-Markers.md` | 178 |
+| `plans/PR-Test-Real-Package-Markers.md` | 180 |
 | `pytest.ini` | 1 |
 | `scripts/voice_omni_smoke.py` | 0 |
 | `tests/conftest.py` | 18 |
@@ -177,4 +177,4 @@ Local, `tests/test_memory_quality.py` and `tests/test_no_dead_module_stubs.py`:
 | `tests/test_memory_quality.py` | 74 |
 | `tests/test_no_dead_module_stubs.py` | 15 |
 | `tests/unit_gate_baseline.txt` | 1 |
-| **Total** | **295** |
+| **Total** | **297** |
