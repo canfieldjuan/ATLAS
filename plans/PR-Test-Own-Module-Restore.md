@@ -28,7 +28,7 @@ to one never reaches the other and the outcome depends on which files ran
 first. `tests/conftest.py` already carries one fixture for exactly this
 failure, limited to `importlib.reload(atlas_brain.config)`.
 
-Diff-budget override: the code change is 280 added lines (a 98-line fixture and the 182-line test file that proves it); the plan doc is the rest. The fixture cannot ship without its tests and the plan is required for a non-Markdown diff, so there is no smaller reviewable piece.
+Diff-budget override: the code change is about 310 added lines (a 101-line fixture and the 211-line test file that proves it); the plan doc is the rest. The fixture cannot ship without its tests and the plan is required for a non-Markdown diff, so there is no smaller reviewable piece.
 
 ### Problem-derived contract
 
