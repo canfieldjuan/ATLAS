@@ -39,15 +39,17 @@ Diff-budget override: the code change is about 310 added lines (a 101-line fixtu
   them back after it; `tests/test_b2b_source_impact.py`, whose replacement
   happens at import time where no per-test fixture can see it; a test file
   for the restore step.
-- Must not change: any test body or assertion; the fourteen files that
-  replace modules (they keep working, and now cannot leak); third-party
-  module handling; any file outside `tests` and `plans`.
+- Must not change: the fourteen files that replace modules (they keep
+  working, and now cannot leak); test bodies outside
+  `tests/test_b2b_source_impact.py`; the maturity-sweep baseline; the
+  unit-gate baseline, except to remove entries this fix makes pass;
+  third-party module handling; any file outside `tests` and `plans`.
 
 ## Scope (this PR)
 
 Ownership lane: testing/unit-gate
 Slice phase: Workflow/process
-Max files: 6
+Max files: 5
 
 1. `tests/conftest.py` gains `own_modules`, `restore_own_modules` and the
    autouse fixture `_restore_own_modules`.
@@ -57,9 +59,9 @@ Max files: 6
    the fixture is wired in.
 4. `tests/unit_gate_baseline.txt` loses two entries: tests that failed in the
    full suite only because of a leaked module and now pass.
-5. `tests/maturity_sweep/baseline_atlas_brain_api.json` records ten internal
-   mocks of `atlas_brain/api/b2b_dashboard.py` that the sweep could not see
-   before (see Intentional).
+5. The eight dashboard tests in `tests/test_b2b_source_impact.py` that
+   patched `b2b_dashboard` internals run the real functions instead (see
+   Mechanism).
 
 ### Review Contract
 
@@ -93,7 +95,6 @@ N/A - no deployed configuration is read or changed.
 
 - `plans/PR-Test-Own-Module-Restore.md`
 - `tests/conftest.py`
-- `tests/maturity_sweep/baseline_atlas_brain_api.json`
 - `tests/test_b2b_source_impact.py`
 - `tests/test_own_modules_restored.py`
 - `tests/unit_gate_baseline.txt`
@@ -123,6 +124,14 @@ snapshot before a test and calls `restore_own_modules` after it:
 Modules first imported during the test are otherwise left alone: a first
 import is not a replacement.
 
+In `tests/test_b2b_source_impact.py` a `dashboard_db` fixture installs a real
+`DatabasePool` as the process pool with a recording stand-in for the asyncpg
+pool underneath, and puts the previous pool back afterwards. The dashboard
+tests assert on the SQL and arguments the routes really send (no `$2`
+placeholder and one argument for a blank source; `source = $2` and two
+arguments for a named one), on the real capability registry and on the real
+impact ledger, where before they asserted that a mock had been called.
+
 The fixture is autouse and function-scoped. pytest sets up higher-scoped
 fixtures first, so a module- or class-scoped fixture that installs stand-ins
 for its whole file is inside the snapshot and is not undone between that
@@ -141,14 +150,15 @@ unchanged.
   environment where `atlas_brain.api` cannot be imported. The file imports
   `atlas_brain.mcp.b2b.pipeline` and other `atlas_brain` modules
   unconditionally a few lines later, so it never ran in such an environment.
-- **The maturity-sweep baseline for `b2b_dashboard.py` grows by ten internal
-  mocks (score 317 to 357).** No mock is added: the diff of
-  `tests/test_b2b_source_impact.py` adds or removes no `patch` or
-  `monkeypatch.setattr` line. The file's ten existing patches of
-  `b2b_dashboard` targeted a copy loaded by file path, which the sweep could
-  not attribute to the module. Now that the file imports the real module the
-  sweep counts them. The alternative, keeping the file-path load to hide them
-  from the sweep, is the defect this slice removes.
+- **The dashboard tests stop mocking `b2b_dashboard` internals in this
+  slice.** Importing the real module made the file's ten patches of it
+  visible to the maturity sweep, whose ratchet then failed. Raising the
+  baseline was rejected by the operator; hiding the patches again by keeping
+  the file-path load is the defect this slice removes. So the tests now run
+  the real `_pool_or_503`, `_build_source_health_query`, `get_capability`
+  and `build_source_impact_ledger`, and the sweep baseline is unchanged.
+- **asyncpg is still faked.** It is the external boundary; the unit suite has
+  no database. Everything above it, including `DatabasePool`, is real.
 - **The fourteen files keep their own reset code.** Removing it is cleanup
   with no behaviour change and would widen the diff to files this slice does
   not need to touch.
@@ -202,7 +212,11 @@ Focused runs:
   that reset modules, with the three that failed under the earlier fixture
   versions: 577 passed. The full suite was not re-run after this fix; the
   change only narrows which late imports are dropped.
-- Maturity sweep for `atlas_brain/api` against the updated baseline: exit 0.
+- `tests/test_b2b_source_impact.py` after the dashboard tests were moved to
+  real functions: 17 passed. With `tests/test_own_modules_restored.py` and two
+  neighbouring dashboard test files: 135 passed.
+- Maturity sweep for `atlas_brain/api` against the unchanged `origin/main`
+  baseline: exit 0, `b2b_dashboard.py` score 317 as before.
 - No new lint findings in the three test files. ASCII check: passed.
 - Cost: the full suite took 797 s on `origin/main` and 878 s on the branch in
   single runs on a shared workstation; two intermediate branch runs took 830
@@ -212,10 +226,9 @@ Focused runs:
 
 | File | LOC |
 |---|---:|
-| `plans/PR-Test-Own-Module-Restore.md` | 221 |
+| `plans/PR-Test-Own-Module-Restore.md` | 235 |
 | `tests/conftest.py` | 101 |
-| `tests/maturity_sweep/baseline_atlas_brain_api.json` | 4 |
-| `tests/test_b2b_source_impact.py` | 32 |
+| `tests/test_b2b_source_impact.py` | 172 |
 | `tests/test_own_modules_restored.py` | 211 |
 | `tests/unit_gate_baseline.txt` | 2 |
-| **Total** | **571** |
+| **Total** | **721** |

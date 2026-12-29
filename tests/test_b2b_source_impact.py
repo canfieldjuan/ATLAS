@@ -177,23 +177,70 @@ async def test_summarize_source_field_baseline_scopes_coverage_to_enriched_rows(
     assert row["raw_counts_of_total_reviews"]["title_rows"] == 6
 
 
+class _RecordingAsyncpgPool:
+    """Stands in for asyncpg, the one boundary these tests do not cross."""
+
+    def __init__(self, rows=None):
+        self.rows = rows or []
+        self.fetch_calls = []
+
+    async def fetch(self, query, *args):
+        self.fetch_calls.append((query, args))
+        return self.rows
+
+
+@pytest.fixture
+def dashboard_db():
+    """The real DatabasePool, installed as the process pool, over a recording
+    asyncpg stand-in. Returns a function that sets the rows and gives back the
+    stand-in, so a test reads the SQL and arguments the route really sent."""
+    import atlas_brain.storage.database as db_module
+
+    saved = db_module._db_pool
+    pool = db_module.DatabasePool()
+    pool._pool = _RecordingAsyncpgPool()
+    pool._initialized = True
+    db_module._db_pool = pool
+
+    def with_rows(rows=None):
+        pool._pool.rows = rows or []
+        return pool._pool
+
+    yield with_rows
+    db_module._db_pool = saved
+
+
+def _one_fetch(asyncpg_pool):
+    assert len(asyncpg_pool.fetch_calls) == 1
+    return asyncpg_pool.fetch_calls[0]
+
+
 @pytest.mark.asyncio
-async def test_dashboard_source_health_normalizes_blank_source(monkeypatch):
-    pool = _mock_pool(fetch_return=[])
-    monkeypatch.setattr(b2b_dashboard, "_pool_or_503", lambda: pool)
-    query_mock = MagicMock(return_value=("SELECT 1", []))
-    monkeypatch.setattr(b2b_dashboard, "_build_source_health_query", query_mock)
+async def test_dashboard_source_health_normalizes_blank_source(dashboard_db):
+    asyncpg_pool = dashboard_db()
 
     result = await b2b_dashboard.get_source_health(window_days=7, source="   ")
 
-    query_mock.assert_called_once_with(None)
-    pool.fetch.assert_awaited_once_with("SELECT 1", 7)
+    query, args = _one_fetch(asyncpg_pool)
+    assert "$2" not in query
+    assert args == (7,)
     assert result["summary"]["total_sources"] == 0
 
 
 @pytest.mark.asyncio
-async def test_dashboard_source_routes_reject_invalid_source_before_db_touch(monkeypatch):
-    monkeypatch.setattr(b2b_dashboard, "_pool_or_503", lambda: (_ for _ in ()).throw(AssertionError("db should not be touched")))
+async def test_dashboard_source_health_filters_by_a_named_source(dashboard_db):
+    asyncpg_pool = dashboard_db()
+
+    await b2b_dashboard.get_source_health(window_days=7, source="reddit")
+
+    query, args = _one_fetch(asyncpg_pool)
+    assert "source = $2" in query
+    assert args == (7, "reddit")
+
+
+@pytest.mark.asyncio
+async def test_dashboard_source_routes_reject_invalid_source_before_db_touch(dashboard_db):
+    asyncpg_pool = dashboard_db()
 
     cases = [
         lambda: b2b_dashboard.get_source_health(window_days=7, source="invalid-source"),
@@ -206,90 +253,76 @@ async def test_dashboard_source_routes_reject_invalid_source_before_db_touch(mon
         with pytest.raises(b2b_dashboard.HTTPException) as exc:
             await call()
         assert exc.value.status_code == 400
+    assert asyncpg_pool.fetch_calls == []
 
 
 @pytest.mark.asyncio
-async def test_dashboard_source_telemetry_normalizes_blank_source(monkeypatch):
-    pool = _mock_pool(fetch_return=[])
-    monkeypatch.setattr(b2b_dashboard, "_pool_or_503", lambda: pool)
+async def test_dashboard_source_telemetry_normalizes_blank_source(dashboard_db):
+    asyncpg_pool = dashboard_db()
 
     result = await b2b_dashboard.get_source_telemetry(window_days=7, source="   ", user=None)
 
-    fetch_args = pool.fetch.await_args.args
-    assert fetch_args[1:] == (7,)
+    _query, args = _one_fetch(asyncpg_pool)
+    assert args == (7,)
     assert result["total_sources"] == 0
 
 
 @pytest.mark.asyncio
-async def test_dashboard_source_capabilities_normalizes_blank_source(monkeypatch):
-    cap = MagicMock()
-    cap.to_dict.return_value = {"mode": "read_only"}
-    monkeypatch.setattr(b2b_dashboard, "get_capability", MagicMock(side_effect=AssertionError("unexpected single-source lookup")))
+async def test_dashboard_source_capabilities_normalizes_blank_source():
+    from atlas_brain.services.scraping.capabilities import get_all_capabilities
 
-    with patch(
-        "atlas_brain.services.scraping.capabilities.get_all_capabilities",
-        return_value={"reddit": cap},
-    ) as all_caps_mock:
-        result = await b2b_dashboard.list_source_capabilities(source="   ", user=None)
+    result = await b2b_dashboard.list_source_capabilities(source="   ", user=None)
 
-    all_caps_mock.assert_called_once_with()
-    assert result == {
-        "sources": [{"source": "reddit", "capabilities": {"mode": "read_only"}}],
-        "total": 1,
-    }
+    expected = get_all_capabilities()
+    assert expected
+    assert result["total"] == len(expected)
+    assert [item["source"] for item in result["sources"]] == sorted(expected)
+    assert result["sources"][0]["capabilities"] == expected[sorted(expected)[0]].to_dict()
 
 
 @pytest.mark.asyncio
-async def test_dashboard_source_impact_ledger_normalizes_blank_source(monkeypatch):
-    monkeypatch.setattr(
-        b2b_dashboard,
-        "build_source_impact_ledger",
-        MagicMock(return_value={"summary": {"total_sources": 0}, "sources": []}),
-    )
-
+async def test_dashboard_source_impact_ledger_normalizes_blank_source():
     result = await b2b_dashboard.get_source_impact_ledger(
         source="   ",
         window_days=45,
         include_field_baseline=False,
         include_consumer_wiring=False,
-        user=MagicMock(),
+        user=None,
     )
 
-    b2b_dashboard.build_source_impact_ledger.assert_called_once_with(source=None)
+    every_source = build_source_impact_ledger(source=None)
+    assert every_source["summary"]["total_sources"] > 1
     assert result["source_filter"] is None
-    assert result["impact_summary"]["total_sources"] == 0
+    assert result["impact_summary"] == every_source["summary"]
 
 
 @pytest.mark.asyncio
-async def test_dashboard_telemetry_timeline_normalizes_blank_source(monkeypatch):
-    pool = _mock_pool(fetch_return=[])
-    monkeypatch.setattr(b2b_dashboard, "_pool_or_503", lambda: pool)
+async def test_dashboard_telemetry_timeline_normalizes_blank_source(dashboard_db):
+    asyncpg_pool = dashboard_db()
 
     result = await b2b_dashboard.get_telemetry_timeline(days=14, source="   ", user=None)
 
-    fetch_args = pool.fetch.await_args.args
-    assert fetch_args[1:] == (14,)
+    _query, args = _one_fetch(asyncpg_pool)
+    assert args == (14,)
     assert result["timeline"] == []
 
 
 @pytest.mark.asyncio
-async def test_dashboard_export_source_health_normalizes_blank_source(monkeypatch):
-    pool = _mock_pool(fetch_return=[])
-    monkeypatch.setattr(b2b_dashboard, "_pool_or_503", lambda: pool)
-    query_mock = MagicMock(return_value=("SELECT 1", []))
-    monkeypatch.setattr(b2b_dashboard, "_build_source_health_query", query_mock)
+async def test_dashboard_export_source_health_normalizes_blank_source(dashboard_db):
+    asyncpg_pool = dashboard_db()
 
     response = await b2b_dashboard.export_source_health(window_days=7, source="   ")
 
-    query_mock.assert_called_once_with(None)
-    pool.fetch.assert_awaited_once_with("SELECT 1", 7)
+    query, args = _one_fetch(asyncpg_pool)
+    assert "$2" not in query
+    assert args == (7,)
     assert response.media_type == "text/csv"
 
 
 @pytest.mark.asyncio
-async def test_dashboard_source_impact_ledger_includes_field_baseline(monkeypatch):
-    pool = _mock_pool(
-        fetch_return=[
+async def test_dashboard_source_impact_ledger_includes_field_baseline(dashboard_db):
+    dashboard_db(
+        [
             {
                 "source": "reddit",
                 "total_reviews": 20,
@@ -319,7 +352,6 @@ async def test_dashboard_source_impact_ledger_includes_field_baseline(monkeypatc
             }
         ]
     )
-    monkeypatch.setattr(b2b_dashboard, "get_db_pool", lambda: pool)
 
     result = await b2b_dashboard.get_source_impact_ledger(
         source="reddit",
