@@ -24,8 +24,8 @@ Deferred from #2595 and carried through #2596, #2597 and #2599. Two files in
   real packages.
 - Correct fix must touch/change: `tests/conftest.py` (the decision point) to
   offer one explicit switch; `pytest.ini` to register the marker;
-  `tests/test_memory_quality.py` to use it; the unit-gate baseline to drop the
-  entry that no longer fails; the manual script moves out of `tests/`.
+  `tests/test_memory_quality.py` to use it; the manual script moves out of
+  `tests/`.
 - Must not change: any file under `atlas_brain`; the list of faked names; what
   an ordinary run fakes.
 
@@ -40,7 +40,7 @@ Max files: 9
 2. `TestRepetitionDetection` carries the marker.
 3. `tests/test_voice_omni.py` moves to `scripts/voice_omni_smoke.py`,
    unchanged.
-4. One baseline entry removed.
+4. `tests/maturity_sweep/baseline_scripts.json` records the moved script.
 
 ### Review Contract
 
@@ -54,7 +54,7 @@ Max files: 9
   3. A `real_packages` test can never run against the fakes -- settled by a
      new marked test that asserts the switch is on and no listed name is a
      mock; if the skip stopped applying it would run and fail.
-  4. `tests/unit_gate_baseline.txt` shrinks by one entry and grows by none.
+  4. `tests/unit_gate_baseline.txt` is unchanged.
 - Reachability proof: the marker is applied in `pytest_collection_modifyitems`,
   which runs for every selection; the switch is read where the fakes are
   installed.
@@ -110,13 +110,24 @@ test described in criterion 3.
 - **The manual voice script is moved, not marked.** A file with no test
   function cannot carry a marker; it belongs with the other operator scripts.
   Its content is unchanged, including lint findings it already had.
+- **The unit-gate baseline entry for `test_exact_repeat_detected` stays.**
+  The gate accepts a removal only when the node passes for real in the unit
+  run; this one is now skipped there, so the first push, which removed it, was
+  rejected. It leaves the baseline when a job runs it against the real model.
+- **One new entry in the scripts maturity baseline.** Every file under
+  `scripts/` counts as sensitive, so the moved script is reported as having no
+  test file. That was already true in `tests/`, where the sweep does not look.
+  It records from a microphone and needs a running server, so a test of it
+  would be a test of fakes. Only this entry is added; nothing else in the
+  baseline changes.
 - **No CI job runs the real-model tests.** That needs model weights on the
   runner; see Deferred.
 
 ## Deferred
 
-- A scheduled CI job that runs `-m real_packages` with cached model weights.
-  Follow-up when a runner with the weights is available.
+- A scheduled CI job that runs `-m real_packages` with cached model weights,
+  and with it the removal of the unit-gate baseline entry. Follow-up when a
+  runner with the weights is available.
 
 Parked hardening: none.
 
@@ -130,6 +141,7 @@ Local, `tests/test_memory_quality.py` and `tests/test_no_dead_module_stubs.py`:
 - `ATLAS_TEST_REAL_PACKAGES=1 -m real_packages`, CPU only, model from the
   local cache: 5 passed, 60 deselected.
 - `ATLAS_TEST_REAL_PACKAGES=1`, the whole guard file: 7 passed.
+- Scripts maturity sweep with the CI arguments: ratchet gate passed.
 - ASCII check: passed. Lint: no finding that is not already on main.
 
 ## Estimated diff size
