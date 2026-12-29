@@ -32,7 +32,9 @@ Diff-budget override: the test file is a like-for-like rewrite (299 added, 285 r
   Postgres service, because integration tests are deselected from the unit
   gate and skip without a database URL.
 - Must not change: any file under `atlas_brain`; the maturity-sweep
-  baselines; the unit-gate baseline; `tests/conftest.py`.
+  baselines (an earlier push swapped the storage module's pool attribute with
+  `monkeypatch`, which the storage ratchet rightly counted as two new internal
+  mocks; the pool object is now used as it is); the unit-gate baseline; `tests/conftest.py`.
 
 ## Scope (this PR)
 
@@ -60,9 +62,9 @@ Max files: 3
      settled by the integration tests, and by a mutation that drops the
      duplicate and source filters (the three tests fail).
   4. An invalid source is rejected before the database is reached -- settled
-     by a test that installs an unconnected real pool: a route that reached
+     by a test that leaves the real pool unconnected: a route that reached
      for it would answer 503, and the test requires 400.
-  5. The three maturity sweeps that see this file pass against unchanged
+  5. The four maturity sweeps that see this file pass against unchanged
      baselines.
 - Reachability proof: the CI job triggers on this test file, the three
   modules it exercises and the four migrations it applies.
@@ -91,10 +93,10 @@ N/A - no deployed configuration is read or changed.
 The `atlas_db` fixture skips unless `ATLAS_MIGRATION_TEST_DATABASE_URL` is
 set (the convention the existing real-database tests use). It creates a
 uniquely named schema, opens an asyncpg pool whose `search_path` is that
-schema, and hands it to a real `DatabasePool` object. It applies the four
-migrations that create the tables the queries read, installs the pool as the
-process-wide one (`atlas_brain.storage.database._db_pool`), and drops the
-schema afterwards. The routes and the MCP tool then find the pool the way
+schema, and connects the process-wide `DatabasePool` (the object
+`get_db_pool` returns) to it. It applies the four migrations that create the
+tables the queries read, and afterwards drops the schema and puts the pool
+back as it found it. The routes and the MCP tool then find the pool the way
 they do in production, through `get_db_pool`; nothing in the dashboard, the
 service or the MCP module is patched.
 
@@ -106,7 +108,7 @@ rows.
 
 ## Intentional
 
-- **The pool is injected by setting two private attributes of
+- **The process-wide pool is connected by setting two private attributes of
   `DatabasePool`.** `initialize` reads the process's database settings, which
   are fixed at import and point at the configured Atlas database. Setting
   `_pool` and `_initialized` keeps every method of the real class in play
@@ -142,8 +144,8 @@ Atlas database):
   dashboard filter tests fail (4 failed, 11 passed).
 - Mutation 2, duplicate and source filters dropped from the field baseline:
   the service, dashboard-ledger and MCP tests fail (3 failed, 12 passed).
-- Maturity sweeps for `atlas_brain/api`, `atlas_brain/mcp` and
-  `atlas_brain/services/b2b`: ratchet gate passed against the unchanged
+- Maturity sweeps for `atlas_brain/api`, `atlas_brain/mcp`,
+  `atlas_brain/services/b2b` and `atlas_brain/storage`: ratchet gate passed against the unchanged
   baselines.
 - No lint findings in the test file. ASCII check: passed.
 

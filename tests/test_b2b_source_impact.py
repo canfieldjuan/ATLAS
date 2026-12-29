@@ -30,8 +30,7 @@ from atlas_brain.services.scraping.capabilities import (
     get_all_capabilities,
     get_capability,
 )
-from atlas_brain.storage import database as storage_database
-from atlas_brain.storage.database import DatabasePool
+from atlas_brain.storage.database import get_db_pool
 
 DATABASE_URL_ENV = "ATLAS_MIGRATION_TEST_DATABASE_URL"
 _MIGRATIONS_DIR = (
@@ -45,9 +44,21 @@ _MIGRATIONS = (
 )
 
 
+@pytest.fixture
+def process_pool():
+    """The process-wide ``DatabasePool``, unconnected, put back as found."""
+    pool = get_db_pool()
+    saved = (pool._pool, pool._initialized)
+    pool._pool, pool._initialized = None, False
+    try:
+        yield pool
+    finally:
+        pool._pool, pool._initialized = saved
+
+
 @pytest_asyncio.fixture
-async def atlas_db(monkeypatch):
-    """The real ``DatabasePool`` on a private schema of a disposable database."""
+async def atlas_db(process_pool):
+    """The process-wide pool on a private schema of a disposable database."""
     asyncpg = pytest.importorskip("asyncpg")
     database_url = os.getenv(DATABASE_URL_ENV)
     if not database_url:
@@ -55,7 +66,7 @@ async def atlas_db(monkeypatch):
 
     schema = f"atlas_source_impact_{uuid.uuid4().hex}"
     admin = await asyncpg.connect(database_url)
-    pool = DatabasePool()
+    pool = process_pool
     try:
         await admin.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto")
         await admin.execute(f'CREATE SCHEMA "{schema}"')
@@ -68,7 +79,6 @@ async def atlas_db(monkeypatch):
         pool._initialized = True
         for name in _MIGRATIONS:
             await pool.execute((_MIGRATIONS_DIR / name).read_text())
-        monkeypatch.setattr(storage_database, "_db_pool", pool)
         yield pool
     finally:
         await pool.close()
@@ -344,10 +354,10 @@ async def test_dashboard_export_source_health_filters_by_source(atlas_db):
     assert [(row["source"], row["total_scrapes"]) for row in named] == [("reddit", "1")]
 
 
-async def test_dashboard_source_routes_reject_invalid_source_before_db_touch(monkeypatch):
-    # A real pool that was never connected: a route that reached for the
-    # database would answer 503, so a 400 proves validation ran first.
-    monkeypatch.setattr(storage_database, "_db_pool", DatabasePool())
+async def test_dashboard_source_routes_reject_invalid_source_before_db_touch(process_pool):
+    # The real pool, unconnected: a route that reached for the database would
+    # answer 503, so a 400 proves validation ran first.
+    assert not process_pool.is_initialized
 
     cases = [
         lambda: b2b_dashboard.get_source_health(window_days=7, source="invalid-source"),
