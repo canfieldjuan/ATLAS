@@ -28,6 +28,8 @@ to one never reaches the other and the outcome depends on which files ran
 first. `tests/conftest.py` already carries one fixture for exactly this
 failure, limited to `importlib.reload(atlas_brain.config)`.
 
+Diff-budget override: the code change is 280 added lines (a 98-line fixture and the 182-line test file that proves it); the plan doc is the rest. The fixture cannot ship without its tests and the plan is required for a non-Markdown diff, so there is no smaller reviewable piece.
+
 ### Problem-derived contract
 
 - Root cause: nothing puts an own module back after a test replaces it, so
@@ -190,9 +192,9 @@ Focused runs:
 
 | File | LOC |
 |---|---:|
-| `plans/PR-Test-Own-Module-Restore.md` | 198 |
+| `plans/PR-Test-Own-Module-Restore.md` | 200 |
 | `tests/conftest.py` | 98 |
 | `tests/test_b2b_source_impact.py` | 32 |
 | `tests/test_own_modules_restored.py` | 182 |
 | `tests/unit_gate_baseline.txt` | 2 |
-| **Total** | **512** |
+| **Total** | **514** |
