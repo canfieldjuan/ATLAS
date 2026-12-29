@@ -150,5 +150,15 @@ Parked hardening: none.
 
 | File | LOC |
 |---|---:|
-| `plans/PR-Test-MCP-Stub-Removal.md` | 1 |
-| **Total** | **1** |
+| `plans/PR-Test-MCP-Stub-Removal.md` | 154 |
+| `tests/conftest.py` | 11 |
+| `tests/test_b2b_churn_mcp.py` | 28 |
+| `tests/test_b2b_evidence_mcp.py` | 21 |
+| `tests/test_b2b_products_mcp.py` | 20 |
+| `tests/test_b2b_scrape_targets_mcp_inputs.py` | 26 |
+| `tests/test_b2b_signals_mcp_inputs.py` | 23 |
+| `tests/test_b2b_source_impact.py` | 23 |
+| `tests/test_b2b_vendor_registry_mcp.py` | 22 |
+| `tests/test_mcp_content_ops_marketer_verify.py` | 100 |
+| `tests/test_no_dead_module_stubs.py` | 37 |
+| **Total** | **465** |
