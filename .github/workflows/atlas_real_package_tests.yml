@@ -1,0 +1,77 @@
+name: Atlas Real Package Tests
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/atlas_real_package_tests.yml"
+      - "requirements.txt"
+      - "pytest.ini"
+      - "atlas_brain/memory/quality.py"
+      - "atlas_brain/services/embedding/**"
+      - "tests/conftest.py"
+      - "tests/test_memory_quality.py"
+      - "tests/test_no_dead_module_stubs.py"
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/atlas_real_package_tests.yml"
+      - "requirements.txt"
+      - "pytest.ini"
+      - "atlas_brain/memory/quality.py"
+      - "atlas_brain/services/embedding/**"
+      - "tests/conftest.py"
+      - "tests/test_memory_quality.py"
+      - "tests/test_no_dead_module_stubs.py"
+  # The model and its packages change outside this repository, so the tests
+  # also run weekly without a diff.
+  schedule:
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
+
+jobs:
+  atlas-real-package-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # tests/conftest.py fakes torch, sentence_transformers and the rest unless
+      # this is exactly "1". With it set nothing is faked.
+      ATLAS_TEST_REAL_PACKAGES: "1"
+      # CPU only: the runner has no GPU.
+      CUDA_VISIBLE_DEVICES: ""
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install runtime dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          python -m pip install asyncpg pytest pytest-asyncio
+
+      # Every test file that carries the marker, found from the tree so a new
+      # marked file is picked up without editing this job. A skip, or no marked
+      # test at all, would mean the real packages went unproved, so both fail.
+      - name: Run tests marked real_packages against the real packages
+        run: |
+          set -eo pipefail
+          mapfile -t files < <(grep -rlE "pytest\.mark\.real_packages" tests --include="test_*.py" | sort)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "no test file carries the real_packages marker" >&2
+            exit 1
+          fi
+          printf 'marked file: %s\n' "${files[@]}"
+          python -m pytest "${files[@]}" -m real_packages -q -rs | tee real-packages.out
+          if grep -q "SKIPPED" real-packages.out; then
+            echo "real_packages tests were skipped" >&2
+            exit 1
+          fi
