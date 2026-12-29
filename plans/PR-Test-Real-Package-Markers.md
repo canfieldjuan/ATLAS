@@ -80,9 +80,9 @@ N/A - no deployed configuration is read or changed.
 - `pytest.ini`
 - `scripts/voice_omni_smoke.py`
 - `tests/conftest.py`
+- `tests/maturity_sweep/baseline_scripts.json`
 - `tests/test_memory_quality.py`
 - `tests/test_no_dead_module_stubs.py`
-- `tests/unit_gate_baseline.txt`
 
 ## Mechanism
 
@@ -141,7 +141,7 @@ Local, `tests/test_memory_quality.py` and `tests/test_no_dead_module_stubs.py`:
 | `pytest.ini` | 1 |
 | `scripts/voice_omni_smoke.py` | 0 |
 | `tests/conftest.py` | 18 |
+| `tests/maturity_sweep/baseline_scripts.json` | 6 |
 | `tests/test_memory_quality.py` | 11 |
 | `tests/test_no_dead_module_stubs.py` | 15 |
-| `tests/unit_gate_baseline.txt` | 1 |
-| **Total** | **195** |
+| **Total** | **200** |
