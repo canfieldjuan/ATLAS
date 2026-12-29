@@ -104,6 +104,14 @@ except ModuleNotFoundError:
 # other file. A test that needs different behaviour from one of them patches it
 # for its own duration with patch.dict(sys.modules, ...).
 # tests/test_no_dead_module_stubs.py checks this list and forbids per-file stubs.
+#
+# A test that needs one of these packages for real (it loads a model, say)
+# carries @pytest.mark.real_packages. Such tests are skipped unless the run sets
+# ATLAS_TEST_REAL_PACKAGES=1, and with that set nothing below is faked. One
+# switch, so a run is either all fakes or all real packages, never a mix that
+# depends on which file was collected first.
+REAL_PACKAGES_ENV = "ATLAS_TEST_REAL_PACKAGES"
+REAL_PACKAGES = os.environ.get(REAL_PACKAGES_ENV) == "1"
 FAKED_FOR_THE_RUN = (
     "torch",
     "torchaudio",
@@ -122,8 +130,9 @@ FAKED_FOR_THE_RUN = (
     "playwright.async_api",
     "playwright_stealth",
 )
-for _name in FAKED_FOR_THE_RUN:
-    sys.modules[_name] = MagicMock(name=_name)
+if not REAL_PACKAGES:
+    for _name in FAKED_FOR_THE_RUN:
+        sys.modules[_name] = MagicMock(name=_name)
 
 
 _SELF_POOL_LIVE_FILES = {
@@ -154,7 +163,12 @@ def pytest_ignore_collect(collection_path, config):
 
 def pytest_collection_modifyitems(session, config, items):
     integration = pytest.mark.integration
+    needs_real_packages = pytest.mark.skip(
+        reason=f"needs real packages; run with {REAL_PACKAGES_ENV}=1"
+    )
     for item in items:
+        if not REAL_PACKAGES and item.get_closest_marker("real_packages"):
+            item.add_marker(needs_real_packages)
         if (
             _INTEGRATION_FIXTURE_NAMES.intersection(item.fixturenames)
             or Path(str(item.fspath)).name in _SELF_POOL_LIVE_FILES

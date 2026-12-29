@@ -1,6 +1,12 @@
 """Tests for memory quality signal detection."""
 
 import inspect
+import sys
+import types
+import zlib
+from unittest.mock import patch
+
+import numpy as np
 import pytest
 
 from atlas_brain.memory.quality import (
@@ -274,26 +280,64 @@ class TestSessionState:
 
 
 # ---------------------------------------------------------------------------
-# TestRepetitionDetection -- skipped if sentence-transformers not installed
+# TestRepetitionDetection -- the detector and the embedding service are real.
+# Only the third-party model package is stood in for: a word-count model that
+# gives the same text the same unit vector and different words a low score.
+# TestRepetitionDetectionRealModel runs the same tests on the real model.
 # ---------------------------------------------------------------------------
 
-try:
-    from sentence_transformers import SentenceTransformer
-    _HAS_ST = True
-except ImportError:
-    _HAS_ST = False
+_WORD_MODEL_DIM = 256
 
 
-@pytest.mark.skipif(not _HAS_ST, reason="sentence-transformers not installed")
+class _WordCountModel:
+    """Stand-in for ``sentence_transformers.SentenceTransformer``."""
+
+    device = "cpu"
+
+    def __init__(self, model_name, **kwargs):
+        self.model_name = model_name
+
+    def get_sentence_embedding_dimension(self):
+        return _WORD_MODEL_DIM
+
+    def encode(self, text, convert_to_numpy=True, normalize_embeddings=False, **kwargs):
+        vector = np.zeros(_WORD_MODEL_DIM, dtype=np.float32)
+        for word in text.lower().split():
+            vector[zlib.crc32(word.encode("utf-8")) % _WORD_MODEL_DIM] += 1.0
+        norm = float(np.linalg.norm(vector))
+        if normalize_embeddings and norm:
+            vector /= norm
+        return vector
+
+
+def _word_count_package():
+    package = types.ModuleType("sentence_transformers")
+    package.SentenceTransformer = _WordCountModel
+    return package
+
+
 class TestRepetitionDetection:
     """Test repetition detection using embeddings."""
 
-    def setup_method(self):
-        self.detector = MemoryQualityDetector()
-        # Ensure the embedding model is loaded
+    @pytest.fixture
+    def model_package(self):
+        with patch.dict(sys.modules, {"sentence_transformers": _word_count_package()}):
+            yield
+
+    @pytest.fixture(autouse=True)
+    def _loaded_embedding_service(self, model_package):
         from atlas_brain.services.embedding.sentence_transformer import get_embedding_service
         svc = get_embedding_service()
+        before = (svc._model, svc._dimension)
+        svc._model = None
         svc.load()
+        try:
+            yield
+        finally:
+            svc._model, svc._dimension = before
+
+    def setup_method(self):
+        self.detector = MemoryQualityDetector()
 
     def test_exact_repeat_detected(self):
         text = "What's the weather like today?"
@@ -338,6 +382,16 @@ class TestRepetitionDetection:
         # Different session -- should not detect repetition from sess-A
         sig = self.detector.detect("sess-B", text, turn_id="turn-B1")
         assert sig.repetition is False
+
+
+@pytest.mark.real_packages
+class TestRepetitionDetectionRealModel(TestRepetitionDetection):
+    """The same tests against the real sentence-transformers model."""
+
+    @pytest.fixture
+    def model_package(self):
+        pytest.importorskip("sentence_transformers")
+        yield
 
 
 # ---------------------------------------------------------------------------

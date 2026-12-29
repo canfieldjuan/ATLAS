@@ -1943,5 +1943,11 @@
       "WEAK_CONTRACT": 4
     },
     "score": 9
+  },
+  "scripts/voice_omni_smoke.py": {
+    "counts": {
+      "NO_TEST_FILE": 1
+    },
+    "score": 6
   }
 }

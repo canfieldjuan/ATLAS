@@ -25,7 +25,9 @@ import sys
 from pathlib import Path
 from unittest.mock import Mock
 
-from tests.conftest import FAKED_FOR_THE_RUN
+import pytest
+
+from tests.conftest import FAKED_FOR_THE_RUN, REAL_PACKAGES
 
 TESTS_DIR = Path(__file__).resolve().parent
 
@@ -147,12 +149,21 @@ def test_no_test_file_stubs_a_dead_module_name():
 
 def test_conftest_decided_real_or_fake_before_this_file_was_imported():
     for name in FAKED_FOR_THE_RUN:
-        assert isinstance(sys.modules.get(name), Mock), name
+        assert isinstance(sys.modules.get(name), Mock) is not REAL_PACKAGES, name
     for name in REAL_BEFORE_COLLECTION:
         module = sys.modules.get(name)
         assert module is not None, name
         assert not isinstance(module, Mock), name
         assert getattr(module, "__file__", None), name
+
+
+@pytest.mark.real_packages
+def test_a_real_packages_test_runs_only_when_nothing_is_faked():
+    # Skipped in an ordinary run. If the skip ever stopped applying, this would
+    # run against the fakes and fail here.
+    assert REAL_PACKAGES
+    for name in FAKED_FOR_THE_RUN:
+        assert not isinstance(sys.modules.get(name), Mock), name
 
 
 def test_always_real_and_faked_do_not_overlap():
