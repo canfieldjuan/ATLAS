@@ -88,6 +88,7 @@ N/A - no deployed configuration is read or changed.
 - `tests/maturity_sweep/baseline_scripts.json`
 - `tests/test_memory_quality.py`
 - `tests/test_no_dead_module_stubs.py`
+- `tests/unit_gate_baseline.txt`
 
 ## Mechanism
 
@@ -168,11 +169,12 @@ Local, `tests/test_memory_quality.py` and `tests/test_no_dead_module_stubs.py`:
 | File | LOC |
 |---|---:|
 | `docs/progress/conversation_mode_implementation.md` | 2 |
-| `plans/PR-Test-Real-Package-Markers.md` | 159 |
+| `plans/PR-Test-Real-Package-Markers.md` | 178 |
 | `pytest.ini` | 1 |
 | `scripts/voice_omni_smoke.py` | 0 |
 | `tests/conftest.py` | 18 |
 | `tests/maturity_sweep/baseline_scripts.json` | 6 |
-| `tests/test_memory_quality.py` | 11 |
+| `tests/test_memory_quality.py` | 74 |
 | `tests/test_no_dead_module_stubs.py` | 15 |
-| **Total** | **212** |
+| `tests/unit_gate_baseline.txt` | 1 |
+| **Total** | **295** |
