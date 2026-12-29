@@ -1,19 +1,5 @@
 """Tests for JSON-LD HTML supplementation on structured review parsers."""
 
-import sys
-from unittest.mock import MagicMock
-
-for _mod in (
-    "torch", "torchaudio", "transformers",
-    "numpy", "cv2", "sounddevice", "soundfile",
-    "nemo.collections", "nemo.collections.asr",
-    "nemo.collections.asr.models",
-    "playwright", "playwright.async_api",
-    "playwright_stealth",
-    "curl_cffi", "curl_cffi.requests",
-):
-    sys.modules.setdefault(_mod, MagicMock())
-
 
 def test_capterra_supplement_fills_firmographics_from_html():
     from atlas_brain.services.scraping.parsers.capterra import _supplement_pros_cons_from_html

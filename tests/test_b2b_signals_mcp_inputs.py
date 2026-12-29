@@ -9,18 +9,6 @@ from uuid import uuid4
 import pytest
 
 
-for _heavy_mod in [
-    "torch",
-    "transformers",
-    "numpy",
-    "sentence_transformers",
-    "llama_cpp",
-    "dateparser",
-    "curl_cffi", "curl_cffi.requests",
-]:
-    sys.modules.setdefault(_heavy_mod, MagicMock())
-
-
 class _MockFastMCP:
     def __init__(self, *args, **kwargs):
         self.settings = MagicMock()

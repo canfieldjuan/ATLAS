@@ -2,26 +2,10 @@
 and accounts in motion extract Phase 3 governance fields through the shared
 synthesis loader."""
 
-import sys
 from datetime import date
 from typing import Any
-from unittest.mock import MagicMock
 
 import pytest
-
-# Pre-mock heavy deps
-
-
-for _mod in (
-    "torch", "torchaudio", "transformers",
-    "numpy", "cv2", "sounddevice", "soundfile",
-    "nemo.collections", "nemo.collections.asr",
-    "nemo.collections.asr.models",
-    "playwright", "playwright.async_api",
-    "playwright_stealth",
-    "curl_cffi", "curl_cffi.requests",
-):
-    sys.modules.setdefault(_mod, MagicMock())
 
 
 # ---------------------------------------------------------------------------

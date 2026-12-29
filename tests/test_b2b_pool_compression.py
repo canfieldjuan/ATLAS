@@ -4,24 +4,9 @@ Tests metric_ledger, contradiction_rows, minority_signals, coverage_gaps,
 retention_proof, and their integration into CompressedPacket.to_llm_payload().
 """
 
-import sys
-from unittest.mock import MagicMock
 
 import pytest
 
-# Pre-mock heavy deps
-
-
-for _mod in (
-    "torch", "torchaudio", "transformers",
-    "numpy", "cv2", "sounddevice", "soundfile",
-    "nemo.collections", "nemo.collections.asr",
-    "nemo.collections.asr.models",
-    "playwright", "playwright.async_api",
-    "playwright_stealth",
-    "curl_cffi", "curl_cffi.requests",
-):
-    sys.modules.setdefault(_mod, MagicMock())
 
 from atlas_brain.autonomous.tasks._b2b_pool_compression import (
     CompressedPacket,

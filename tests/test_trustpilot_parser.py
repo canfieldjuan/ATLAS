@@ -1,16 +1,8 @@
 """Tests for Trustpilot parser pagination behavior."""
 
-import sys
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-
-for _mod in (
-    "torch", "torchaudio", "transformers",
-    "numpy", "cv2", "sounddevice", "soundfile",
-    "nemo.collections", "nemo.collections.asr", "nemo.collections.asr.models",
-):
-    sys.modules.setdefault(_mod, MagicMock())
 
 
 def _make_target(**overrides) -> MagicMock:

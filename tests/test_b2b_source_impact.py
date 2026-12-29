@@ -12,24 +12,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 
-for _mod in (
-    "torch",
-    "torchaudio",
-    "transformers",
-    "numpy",
-    "cv2",
-    "sounddevice",
-    "soundfile",
-    "dateparser",
-    "playwright",
-    "playwright.async_api",
-    "playwright_stealth",
-    "curl_cffi",
-    "curl_cffi.requests",
-):
-    sys.modules.setdefault(_mod, MagicMock())
-
-
 class _MockFastMCP:
     def __init__(self, *args, **kwargs):
         self.settings = MagicMock()

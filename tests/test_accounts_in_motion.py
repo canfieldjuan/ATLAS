@@ -3,7 +3,6 @@
 Covers scoring, merging, aggregate building, and short-circuit paths.
 """
 
-import sys
 from datetime import date
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -11,20 +10,6 @@ from uuid import uuid4
 
 import pytest
 
-# Pre-mock heavy deps before importing task module
-# asyncpg needs a real exception class for `except UndefinedTableError`
-
-
-for _mod in (
-    "torch", "torchaudio", "transformers",
-    "numpy", "cv2", "sounddevice", "soundfile",
-    "nemo.collections", "nemo.collections.asr",
-    "nemo.collections.asr.models",
-    "playwright", "playwright.async_api",
-    "playwright_stealth",
-    "curl_cffi", "curl_cffi.requests",
-):
-    sys.modules.setdefault(_mod, MagicMock())
 
 import atlas_brain.autonomous.tasks.b2b_accounts_in_motion as accounts_mod
 import atlas_brain.autonomous.tasks.b2b_churn_intelligence as churn_mod

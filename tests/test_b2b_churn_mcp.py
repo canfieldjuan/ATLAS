@@ -8,20 +8,6 @@ tests run without any real services or GPU hardware.
 import sys
 from unittest.mock import MagicMock
 
-# ---------------------------------------------------------------------------
-# Mock heavy/unavailable dependencies at import time.
-# ---------------------------------------------------------------------------
-for _heavy_mod in [
-    "torch",
-    "transformers",
-    "numpy",
-    "sentence_transformers",
-    "llama_cpp",
-    "dateparser",
-    "curl_cffi", "curl_cffi.requests",
-]:
-    sys.modules.setdefault(_heavy_mod, MagicMock())
-
 
 # Mock the mcp package with a FastMCP whose @tool() decorator is a passthrough.
 class _MockFastMCP:
@@ -1422,7 +1408,6 @@ async def test_build_accounts_in_motion_uses_canonical_vault_reader(monkeypatch)
     assert payload["vendor_name"] == "Zendesk"
 
 
-
 @pytest.mark.asyncio
 async def test_crm_mcp_list_events_validates_filters_before_pool(monkeypatch):
     from atlas_brain.mcp.b2b.crm_events import list_crm_events
@@ -1511,7 +1496,6 @@ async def test_crm_mcp_ingest_event_rejects_blank_required_text_before_pool(monk
     )
 
     assert json.loads(raw)["error"].startswith("crm_provider must be one of")
-
 
 
 @pytest.mark.asyncio

@@ -1,27 +1,10 @@
 """Tests for synthesis-only reasoning readers and consumer contracts."""
 
-import sys
 from datetime import date
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
-
-# ---------------------------------------------------------------------------
-# Pre-mock heavy deps before importing the module
-# ---------------------------------------------------------------------------
-
-
-for _mod in (
-    "torch", "torchaudio", "transformers",
-    "numpy", "cv2", "sounddevice", "soundfile",
-    "nemo.collections", "nemo.collections.asr",
-    "nemo.collections.asr.models",
-    "playwright", "playwright.async_api",
-    "playwright_stealth",
-    "curl_cffi", "curl_cffi.requests",
-):
-    sys.modules.setdefault(_mod, MagicMock())
 
 from atlas_brain.autonomous.tasks._b2b_synthesis_reader import (
     SynthesisView,
