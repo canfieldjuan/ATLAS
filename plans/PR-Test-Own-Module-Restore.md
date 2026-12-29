@@ -47,7 +47,7 @@ Ownership lane: testing/unit-gate
 Slice phase: Workflow/process
 Max files: 5
 
-1. `tests/conftest.py` gains `own_modules()`, `restore_own_modules()` and the
+1. `tests/conftest.py` gains `own_modules`, `restore_own_modules` and the
    autouse fixture `_restore_own_modules`.
 2. `tests/test_b2b_source_impact.py` imports the real
    `atlas_brain.api.b2b_dashboard` instead of loading a second copy.
@@ -95,10 +95,10 @@ N/A - no deployed configuration is read or changed.
 ## Mechanism
 
 To the import system a module is two things: its `sys.modules` entry and the
-attribute on its parent package. `own_modules()` records both for every
+attribute on its parent package. `own_modules` records both for every
 loaded module whose name starts with an owned prefix (`atlas_brain`,
 `atlas_comms`, `atlas_edge`, `extracted_`, `scripts`). The fixture takes that
-snapshot before a test and calls `restore_own_modules()` after it:
+snapshot before a test and calls `restore_own_modules` after it:
 
 1. Every module in the snapshot whose `sys.modules` entry is now another
    object, or gone, is put back.
