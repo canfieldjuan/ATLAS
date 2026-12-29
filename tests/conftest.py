@@ -189,6 +189,104 @@ def _restore_config_module_globals():
             setattr(config_mod, name, value)
 
 
+# Packages this repository owns. A test may drop one of their modules from
+# sys.modules and import it again, or put a stand-in there, to exercise an
+# import-time branch; it may not leave that in place for the next test.
+OWN_PACKAGE_PREFIXES = (
+    "atlas_brain",
+    "atlas_comms",
+    "atlas_edge",
+    "extracted_",
+    "scripts",
+)
+
+
+_NOT_BOUND = object()
+
+
+def _package_binding(name: str) -> object:
+    """What the parent package of module ``name`` has bound under its last part."""
+    parent_name, _, child = name.rpartition(".")
+    parent = sys.modules.get(parent_name)
+    return vars(parent).get(child, _NOT_BOUND) if parent is not None else _NOT_BOUND
+
+
+def own_modules() -> dict:
+    """The repository's own loaded modules: name -> (module, package binding)."""
+    return {
+        name: (module, _package_binding(name))
+        for name, module in list(sys.modules.items())
+        if name.startswith(OWN_PACKAGE_PREFIXES)
+    }
+
+
+def restore_own_modules(before: dict) -> list[str]:
+    """Put back every module in ``before`` that was replaced or removed.
+
+    Returns the names it restored. A module is two things to the import
+    system: the ``sys.modules`` entry and the attribute on its parent package.
+    Tests that reset a module change either or both (some drop the attribute
+    as well as the entry), so both are put back to what the snapshot recorded.
+    A binding the package had before under a submodule's name is kept whatever
+    it was; a binding that was absent before is removed again only when it is
+    the replacement module.
+
+    Modules first imported after ``before`` was taken are left alone, with one
+    exception: a submodule first imported while its package was replaced is
+    dropped. The import system bound it as an attribute of the replacement,
+    not of the package put back here, so leaving it would give a module that
+    ``sys.modules`` has and its own package does not. The next import loads
+    it against the real package.
+    """
+    restored = []
+    for name, (module, _binding) in before.items():
+        if sys.modules.get(name) is not module:
+            sys.modules[name] = module
+            restored.append(name)
+    # Bindings second: every parent package is the original again by now.
+    for name, (module, binding) in before.items():
+        parent_name, _, child = name.rpartition(".")
+        if not parent_name or parent_name not in before:
+            continue
+        namespace = vars(before[parent_name][0])
+        current = namespace.get(child, _NOT_BOUND)
+        if current is binding:
+            continue
+        if binding is not _NOT_BOUND:
+            namespace[child] = binding
+            if name not in restored:
+                restored.append(name)
+        elif getattr(current, "__name__", None) == name and current is not module:
+            del namespace[child]
+    if restored:
+        under_restored = tuple(name + "." for name in restored)
+        for name in list(sys.modules):
+            if (
+                name.startswith(OWN_PACKAGE_PREFIXES)
+                and name not in before
+                and name.startswith(under_restored)
+            ):
+                del sys.modules[name]
+    return restored
+
+
+@pytest.fixture(autouse=True)
+def _restore_own_modules():
+    """Each test starts with the module objects the previous one started with.
+
+    Several test files reload one of the repository's modules, or swap in a
+    stand-in, and did not all put the original back. Test files that had bound
+    ``from package import module`` at import time then held a different object
+    from the one ``sys.modules`` served to code importing lazily, so a patch on
+    one never reached the other and the outcome depended on test order. Like
+    the config fixture above, this is one enforcement point for every current
+    and future file. tests/test_own_modules_restored.py covers it.
+    """
+    before = own_modules()
+    yield
+    restore_own_modules(before)
+
+
 @pytest.fixture(autouse=True)
 def _disable_leads_ntfy_topic(monkeypatch):
     """Repo-wide safety: keep the new-lead push OFF in EVERY test, regardless of

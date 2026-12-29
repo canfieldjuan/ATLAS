@@ -2,16 +2,10 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
-import sys
-from pathlib import Path
-import types
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-
-import atlas_brain
 
 from atlas_brain.services.b2b.source_impact import (
     _compute_coverage_ratio,
@@ -19,31 +13,7 @@ from atlas_brain.services.b2b.source_impact import (
     get_consumer_wiring_baseline,
     summarize_source_field_baseline,
 )
-
-_repo_root = Path(__file__).resolve().parents[1]
-# Prefer the REAL package. This used to install a bare ModuleType stub
-# unconditionally at collection time and never restore it, which leaked into
-# every later test in the same session: the stub has no submodule attributes, so
-# anything resolving `atlas_brain.api.<sub>` by dotted string failed depending
-# purely on which files pytest happened to collect first. The stub survives only
-# as a fallback for environments where the real package cannot be imported.
-try:  # noqa: SIM105 - the fallback is the point
-    import atlas_brain.api  # noqa: F401
-except Exception:  # pragma: no cover - stripped environments only
-    _api_pkg = types.ModuleType("atlas_brain.api")
-    _api_pkg.__path__ = [str(_repo_root / "atlas_brain" / "api")]
-    sys.modules.setdefault("atlas_brain.api", _api_pkg)
-
-_dashboard_path = _repo_root / "atlas_brain" / "api" / "b2b_dashboard.py"
-_dashboard_spec = importlib.util.spec_from_file_location(
-    "atlas_brain.api.b2b_dashboard",
-    _dashboard_path,
-)
-assert _dashboard_spec and _dashboard_spec.loader
-b2b_dashboard = importlib.util.module_from_spec(_dashboard_spec)
-sys.modules["atlas_brain.api.b2b_dashboard"] = b2b_dashboard
-_dashboard_spec.loader.exec_module(b2b_dashboard)
-
+from atlas_brain.api import b2b_dashboard
 from atlas_brain.mcp.b2b import pipeline as mcp_pipeline
 
 
