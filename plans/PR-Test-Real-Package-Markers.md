@@ -149,11 +149,11 @@ Local, `tests/test_memory_quality.py` and `tests/test_no_dead_module_stubs.py`:
 | File | LOC |
 |---|---:|
 | `docs/progress/conversation_mode_implementation.md` | 2 |
-| `plans/PR-Test-Real-Package-Markers.md` | 147 |
+| `plans/PR-Test-Real-Package-Markers.md` | 159 |
 | `pytest.ini` | 1 |
 | `scripts/voice_omni_smoke.py` | 0 |
 | `tests/conftest.py` | 18 |
 | `tests/maturity_sweep/baseline_scripts.json` | 6 |
 | `tests/test_memory_quality.py` | 11 |
 | `tests/test_no_dead_module_stubs.py` | 15 |
-| **Total** | **200** |
+| **Total** | **212** |
