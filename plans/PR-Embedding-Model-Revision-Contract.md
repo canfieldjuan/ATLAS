@@ -70,8 +70,8 @@ Max files: 1
   default from the constant.
 - **R2 The default model always loads at the pinned revision.** A service
   built for the default model with no revision given loads the pinned
-  revision. This covers both load sites that use the default model: the intent
-  router and `get_embedding_service()`.
+  revision. The rule lives in the service constructor, so it holds for every
+  load site, listed or not (see Closure declarations).
 - **R3 A new optional setting carries the revision for a different model.**
   `ATLAS_INTENT_ROUTER_EMBEDDING_REVISION`, unset by default. When set, the
   router loads that revision, for any model name, the default included.
@@ -154,6 +154,32 @@ mechanism: constants plus a default in the service constructor, and a
 validated setting | strongest available at this owner: the same -- a typed
 setting with a full-match pattern is the validator at the owner | justified.
 
+### Closure declarations
+
+- **Load sites: OPEN, DERIVED.** Any module can construct the service, so the
+  list below is a sample, not the boundary. Coverage does not depend on the
+  list: R2 is applied inside `SentenceTransformerEmbedding.__init__`, the one
+  place every load site goes through.
+  - Load sites on `1e09295de`, found with
+    `grep -rn "SentenceTransformerEmbedding(" atlas_brain extracted_* scripts`:
+    - `atlas_brain/services/intent_router.py:611` and `:657` -- default model
+      unless the setting names another; R2, R3, R4.
+    - `atlas_brain/services/embedding/sentence_transformer.py:142` -- default
+      model; R2.
+    - `scripts/rag_learning.py:42` -- default model; R2. No change to the
+      script is needed.
+    - `atlas_brain/_content_ops_infrastructure.py:208` -- another model with
+      its own revision; I1 and I3, unchanged.
+  - An unlisted or future load site: the default model with no revision gets
+    the pin (R2); a revision it gives is kept (I1); another model with no
+    revision loads by name (I2). The R4 warning is logged by the router only,
+    since only the router's model comes from a setting.
+  - Not a load site of this service: `graphiti-wrapper` calls the
+    third-party class directly (see Deferred).
+- **Accepted revision values: CLOSED, DERIVED.** Exactly the strings that
+  fully match 40 lowercase hex characters, decided by one validator on the
+  setting. Everything else is rejected at startup (F3).
+
 ### Boundary-change enumeration
 
 One new admission rule: the revision setting's format (F3, C6).
@@ -212,5 +238,5 @@ Parked hardening: none.
 
 | File | LOC |
 |---|---:|
-| `plans/PR-Embedding-Model-Revision-Contract.md` | 216 |
-| **Total** | **216** |
+| `plans/PR-Embedding-Model-Revision-Contract.md` | 242 |
+| **Total** | **242** |
