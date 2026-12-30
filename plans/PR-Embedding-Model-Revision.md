@@ -175,6 +175,6 @@ Parked hardening: none.
 | `atlas_brain/config.py` | 24 |
 | `atlas_brain/services/embedding/sentence_transformer.py` | 19 |
 | `atlas_brain/services/intent_router.py` | 25 |
-| `plans/PR-Embedding-Model-Revision.md` | 173 |
-| `tests/test_embedding_model_revision.py` | 238 |
-| **Total** | **481** |
+| `plans/PR-Embedding-Model-Revision.md` | 180 |
+| `tests/test_embedding_model_revision.py` | 297 |
+| **Total** | **547** |
