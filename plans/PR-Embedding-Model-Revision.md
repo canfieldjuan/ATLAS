@@ -53,6 +53,9 @@ Max files: 6
     `test_the_router_warns_once_for_another_model_with_no_revision`.
   - C6. `test_the_setting_accepts_a_full_commit_id`,
     `test_the_setting_rejects_anything_else`,
+    `test_the_setting_admits_exactly_the_full_commit_ids_in_the_grammar`
+    (character families x lengths x wrappers, with an oracle that restates F3
+    without a regular expression),
     `test_the_setting_is_read_from_its_environment_variable`.
   - C7. `tests/test_atlas_content_ops_infrastructure.py` passes unchanged.
   - R5. `test_the_load_log_line_names_the_revision`.
@@ -147,14 +150,18 @@ Parked hardening: none.
 
 ## Verification
 
-- `tests/test_embedding_model_revision.py`: 27 passed, 2 skipped in the
+- `tests/test_embedding_model_revision.py`: 28 passed, 2 skipped in the
   ordinary run (the 2 are the `real_packages` tests).
 - Real model on CPU from the local cache: the `real_packages` tests of the
   three marked files, 7 passed.
 - Mutations, each restored afterwards: constructor never applies the pin (5
   fail); pin applied to every model (3 fail); router drops the setting (2
-  fail); validator switched to `re.match` with `^...$` (1 fails, the trailing
-  newline case).
+  fail); validator switched to `re.match` with `^...$` (2 fail: the trailing
+  newline example and the grammar test); validator also allows uppercase (2
+  fail).
+- `python scripts/check_guard_class_closure.py --base origin/main --strict`:
+  passes with the grammar test; it flagged `atlas_brain/config.py` without
+  it.
 - `tests/test_intent_router.py` fails the same 12 tests with and without the
   change in the ordinary run, and the same 3 on the real model; all 12 are in
   `tests/unit_gate_baseline.txt`.
