@@ -157,6 +157,54 @@ Max files: 1
   contract it drops the router's reference and its centroids and does not
   unload a service the provider still hands to others.
 
+### Execution model (R8, AGENTS.md 3k.4)
+
+The surface is in-process only: threads of one Python process. Nothing is
+written to disk or shared between processes, so there is no crash-recovery
+or redelivery state; a restart begins again at "not requested".
+
+Selected components, all from the standard library; no protocol is written
+for this slice and none was rejected:
+
+- **One mutual-exclusion lock around the provider's table of services.** It
+  makes "look up the identity, create if absent" one step. Guarantee used:
+  mutual exclusion. Invariant it closes: S1, for any number of threads
+  asking at once.
+- **One mutual-exclusion lock per service, held for the whole of `load()`,**
+  with the already-loaded check made inside it. Guarantee used: mutual
+  exclusion, and that a waiter proceeds only after the holder releases.
+  Invariant it closes: at most one construction of the model per service
+  object for every interleaving of callers, whoever they are (router load on
+  the event loop or a worker thread, the detector's load thread). A caller
+  that arrives during a load blocks until it ends and then sees the loaded
+  model or tries itself; it never constructs a second model alongside.
+- **A single reference assignment publishes the model,** made after
+  construction and after the dimension is read. `is_loaded` is that
+  reference being set, so a reader on any thread sees either no model or a
+  complete one.
+
+The detector's own state (load in progress, time of last failure) is not a
+lock and no invariant above rests on it. It only decides whether to start a
+load thread. The load thread writes the failure time before it clears "in
+progress", and marks the model loaded before either, so the event-loop
+thread reading them in any order between those writes at worst skips one
+turn; it cannot start a load inside the 5-minute wait.
+
+Explicit assumptions, not covered by the components:
+
+- `detect()` is called from one thread (the event loop). If it were called
+  from several, two load threads could be started for one failure window;
+  the per-service lock still allows only one construction at a time, so the
+  cost would be one extra attempt, not two models.
+- The session cache is touched only by that thread and stays unlocked.
+- A load cannot be cancelled: the third-party constructor offers no
+  cancellation. The load thread is a daemon thread, so process exit does not
+  wait for it.
+- The 5-minute wait uses a monotonic clock; wall-clock changes do not move
+  it.
+- The router blocks its caller while it waits for a load another holder
+  started, as it blocks today while it loads its own.
+
 ### Review Contract
 
 - Acceptance criteria:
@@ -196,7 +244,7 @@ Max files: 1
   "flags repeats". Nothing in the tree acts on the repetition flag beyond
   storing and logging it (`atlas.py:1462`), so the change is in recorded
   data, not in replies.
-- Reviewer rules triggered: R2.
+- Reviewer rules triggered: R2, R8.
 
 ### Restriction review
 
