@@ -48,7 +48,7 @@ whether a load may reach the network, `graphiti-wrapper`.
 ## Scope (this PR)
 
 Ownership lane: memory/embedding
-Slice phase: Product contract
+Slice phase: Production hardening
 Max files: 1
 
 1. `plans/PR-Embedding-Model-Revision-Contract.md` (this file).
