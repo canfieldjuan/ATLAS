@@ -63,7 +63,13 @@ Max files: 6
   setting; one log line; one warning.
 - Risk areas: a machine whose cache holds another revision downloads the
   pinned one on first load.
-- Reviewer rules triggered: R2, R9.
+- Config and deployment (R11, R12): the new setting is a typed field with a
+  default (unset) and a description; nothing reads the environment directly.
+  No deployment order. To run the router at another revision, set
+  `ATLAS_INTENT_ROUTER_EMBEDDING_REVISION`; to undo the pin entirely, revert
+  this PR. The unit tests in the new file run in the unit gate; its
+  `real_packages` tests are found by marker in `atlas-real-package-tests`.
+- Reviewer rules triggered: R2, R9, R11, R12.
 
 ### Closure declarations
 
