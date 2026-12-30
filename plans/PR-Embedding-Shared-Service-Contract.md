@@ -346,5 +346,5 @@ Parked hardening: none.
 
 | File | LOC |
 |---|---:|
-| `plans/PR-Embedding-Shared-Service-Contract.md` | 302 |
-| **Total** | **302** |
+| `plans/PR-Embedding-Shared-Service-Contract.md` | 350 |
+| **Total** | **350** |
