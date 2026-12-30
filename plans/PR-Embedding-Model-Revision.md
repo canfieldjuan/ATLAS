@@ -158,4 +158,10 @@ Parked hardening: none.
 
 | File | LOC |
 |---|---:|
-| **Total** | **0** |
+| `.github/workflows/atlas_real_package_tests.yml` | 2 |
+| `atlas_brain/config.py` | 24 |
+| `atlas_brain/services/embedding/sentence_transformer.py` | 19 |
+| `atlas_brain/services/intent_router.py` | 25 |
+| `plans/PR-Embedding-Model-Revision.md` | 161 |
+| `tests/test_embedding_model_revision.py` | 238 |
+| **Total** | **469** |
