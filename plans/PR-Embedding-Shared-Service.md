@@ -207,4 +207,11 @@ Parked hardening: none.
 
 | File | LOC |
 |---|---:|
-| **Total** | **0** |
+| `atlas_brain/memory/quality.py` | 72 |
+| `atlas_brain/services/embedding/sentence_transformer.py` | 53 |
+| `atlas_brain/services/intent_router.py` | 24 |
+| `plans/PR-Embedding-Shared-Service.md` | 210 |
+| `tests/conftest.py` | 17 |
+| `tests/test_embedding_shared_service.py` | 331 |
+| `tests/test_memory_quality.py` | 63 |
+| **Total** | **770** |
