@@ -8,6 +8,7 @@ Atlas side is real: the embedding service, the intent router and its settings.
 The ``real_packages`` tests load the real model.
 """
 
+import itertools
 import logging
 import sys
 import types
@@ -205,6 +206,64 @@ def test_the_setting_accepts_a_full_commit_id():
 def test_the_setting_rejects_anything_else(value):
     with pytest.raises(ValidationError):
         IntentRouterConfig(_env_file=None, embedding_revision=value)
+
+
+# The whole input grammar for the atlas_brain.config revision setting, not a
+# list of examples: every character family, at every length around 40, inside
+# every wrapper. The oracle is the contract's rule (F3) restated with no
+# regular expression, so it cannot share a mistake with the validator.
+_CHARACTER_FAMILIES = {
+    "lowercase hex": "0123456789abcdef",
+    "digits only": "0123456789",
+    "letters a-f only": "abcdef",
+    "uppercase hex": "0123456789ABCDEF",
+    "mixed case hex": "0123456789abcDEF",
+    "letters past f": "ghijklmnopqrstuv",
+    "hex and punctuation": "0123456789abcde-",
+    "hex and space": "0123456789abcde ",
+}
+_LENGTHS = (0, 1, 7, 39, 40, 41, 64, 80)
+_WRAPPERS = {
+    "bare": lambda body: body,
+    "leading space": lambda body: " " + body,
+    "trailing space": lambda body: body + " ",
+    "trailing newline": lambda body: body + "\n",
+    "trailing carriage return and newline": lambda body: body + "\r\n",
+    "leading newline": lambda body: "\n" + body,
+    "quoted": lambda body: '"' + body + '"',
+    "scheme prefix": lambda body: "sha1:" + body,
+}
+
+
+def _spec_derived_expected(value):
+    """F3: exactly 40 characters, each one of 0-9 or a-f."""
+    return len(value) == 40 and all(ch in "0123456789abcdef" for ch in value)
+
+
+def _body(family, length):
+    alphabet = _CHARACTER_FAMILIES[family]
+    return "".join(alphabet[i % len(alphabet)] for i in range(length))
+
+
+def test_the_setting_admits_exactly_the_full_commit_ids_in_the_grammar():
+    admitted, wrong = 0, []
+    for family, length, wrapper in itertools.product(
+        _CHARACTER_FAMILIES, _LENGTHS, _WRAPPERS
+    ):
+        value = _WRAPPERS[wrapper](_body(family, length))
+        expected = _spec_derived_expected(value)
+        try:
+            IntentRouterConfig(_env_file=None, embedding_revision=value)
+            actual = True
+        except ValidationError:
+            actual = False
+        admitted += actual
+        if actual != expected:
+            wrong.append((family, length, wrapper, expected, actual))
+    assert wrong == []
+    # Three families are made only of 0-9 and a-f; each is admitted once, bare
+    # and at length 40. Nothing else in the grammar is.
+    assert admitted == 3
 
 
 def test_the_setting_is_read_from_its_environment_variable(monkeypatch):
