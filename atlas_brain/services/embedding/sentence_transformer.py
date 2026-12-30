@@ -11,6 +11,13 @@ import numpy as np
 
 logger = logging.getLogger("atlas.services.embedding")
 
+# The default model's identity: its name and the hub commit it is loaded at.
+# A name alone resolves to whatever the hub serves on the day of the first
+# download. These are the only statements of either value; the intent router
+# settings take their default from here.
+DEFAULT_EMBEDDING_MODEL = "all-MiniLM-L6-v2"
+DEFAULT_EMBEDDING_REVISION = "1110a243fdf4706b3f48f1d95db1a4f5529b4d41"
+
 
 class SentenceTransformerEmbedding:
     """
@@ -21,13 +28,17 @@ class SentenceTransformerEmbedding:
 
     def __init__(
         self,
-        model_name: str = "all-MiniLM-L6-v2",
+        model_name: str = DEFAULT_EMBEDDING_MODEL,
         device: Optional[str] = None,
         revision: Optional[str] = None,
         local_files_only: bool = False,
     ):
         self.model_name = model_name
         self.device = device
+        # The default model always loads at its pinned revision. A revision the
+        # caller gives is kept, and the pin is never applied to another model.
+        if revision is None and model_name == DEFAULT_EMBEDDING_MODEL:
+            revision = DEFAULT_EMBEDDING_REVISION
         self.revision = revision
         self.local_files_only = bool(local_files_only)
         self._model = None
@@ -52,7 +63,11 @@ class SentenceTransformerEmbedding:
         try:
             from sentence_transformers import SentenceTransformer
 
-            logger.info("Loading embedding model: %s", self.model_name)
+            logger.info(
+                "Loading embedding model: %s (revision=%s)",
+                self.model_name,
+                self.revision or "unpinned",
+            )
             kwargs = {
                 "device": self.device,
                 "local_files_only": self.local_files_only,
