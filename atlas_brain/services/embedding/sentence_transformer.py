@@ -5,6 +5,7 @@ Uses sentence-transformers models (default: all-MiniLM-L6-v2, 384 dimensions) fo
 """
 
 import logging
+import threading
 from typing import Optional
 
 import numpy as np
@@ -43,6 +44,8 @@ class SentenceTransformerEmbedding:
         self.local_files_only = bool(local_files_only)
         self._model = None
         self._dimension = 384
+        # One load at a time: holders that share this service share its load.
+        self._load_lock = threading.Lock()
 
     @property
     def dimension(self) -> int:
@@ -56,6 +59,10 @@ class SentenceTransformerEmbedding:
 
     def load(self) -> None:
         """Load the embedding model."""
+        with self._load_lock:
+            self._load_locked()
+
+    def _load_locked(self) -> None:
         if self._model is not None:
             logger.debug("Embedding model already loaded")
             return
@@ -74,12 +81,14 @@ class SentenceTransformerEmbedding:
             }
             if self.revision is not None:
                 kwargs["revision"] = self.revision
-            self._model = SentenceTransformer(self.model_name, **kwargs)
-            self._dimension = self._model.get_sentence_embedding_dimension()
+            model = SentenceTransformer(self.model_name, **kwargs)
+            self._dimension = model.get_sentence_embedding_dimension()
+            # Published last: is_loaded turns true only for a complete model.
+            self._model = model
             logger.info(
                 "Embedding model loaded (dim=%d, device=%s)",
                 self._dimension,
-                self._model.device,
+                model.device,
             )
         except Exception as e:
             logger.error("Failed to load embedding model: %s", e)
@@ -146,13 +155,35 @@ class SentenceTransformerEmbedding:
         return "[" + ",".join(str(float(x)) for x in embedding) + "]"
 
 
-# Global instance
-_embedding_service: Optional[SentenceTransformerEmbedding] = None
+# One service per identity (model name, revision, device) for the life of the
+# process. Holders that ask for the same identity get the same object, so the
+# model is in memory once and is loaded once.
+_services: dict[tuple[str, Optional[str], str], SentenceTransformerEmbedding] = {}
+_services_lock = threading.Lock()
 
 
-def get_embedding_service() -> SentenceTransformerEmbedding:
-    """Get or create the global embedding service."""
-    global _embedding_service
-    if _embedding_service is None:
-        _embedding_service = SentenceTransformerEmbedding()
-    return _embedding_service
+def get_embedding_service(
+    model_name: str = DEFAULT_EMBEDDING_MODEL,
+    *,
+    device: str = "cpu",
+    revision: Optional[str] = None,
+) -> SentenceTransformerEmbedding:
+    """Return the process-wide embedding service for one identity.
+
+    The device is always named. ``None`` would let the third-party package
+    choose, and it chooses the GPU when one is present.
+    """
+    if not isinstance(device, str) or not device:
+        raise ValueError("embedding device must be named, for example 'cpu'")
+    candidate = SentenceTransformerEmbedding(
+        model_name=model_name, device=device, revision=revision
+    )
+    identity = (candidate.model_name, candidate.revision, device)
+    with _services_lock:
+        return _services.setdefault(identity, candidate)
+
+
+def reset_embedding_services() -> None:
+    """Forget every shared service. For test isolation; nothing is unloaded."""
+    with _services_lock:
+        _services.clear()

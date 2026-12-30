@@ -6,15 +6,20 @@ Detects two signals per user turn:
 - Repetition: cosine similarity against cached session turn embeddings
 
 Signals are stored in the existing metadata JSONB column on conversation_turns.
-Fail-open: if the embedding model isn't loaded, only correction detection runs;
-if anything throws, the turn stores normally without signals.
+Fail-open: while the embedding model is not loaded, only correction detection
+runs; if anything throws, the turn stores normally without signals.
+
+The model is the shared embedding service for the default model. The first
+conversation turn starts loading it on a worker thread and does not wait
+(plans/PR-Embedding-Shared-Service-Contract.md, S1 to S6).
 """
 
 import logging
 import re
+import threading
 import time
 from dataclasses import dataclass
-from typing import Optional
+from typing import Callable, Optional
 
 import numpy as np
 
@@ -61,6 +66,8 @@ _CORRECTION_PATTERNS: dict[str, re.Pattern] = {
 DEFAULT_REPETITION_THRESHOLD = 0.85
 DEFAULT_MAX_SESSION_TURNS = 20
 DEFAULT_MAX_SESSIONS = 500
+# After a failed model load, the next attempt waits at least this long.
+LOAD_RETRY_SECONDS = 300.0
 
 
 # ---------------------------------------------------------------------------
@@ -125,24 +132,71 @@ class MemoryQualityDetector:
         repetition_threshold: float = DEFAULT_REPETITION_THRESHOLD,
         max_session_turns: int = DEFAULT_MAX_SESSION_TURNS,
         max_sessions: int = DEFAULT_MAX_SESSIONS,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.repetition_threshold = repetition_threshold
         self.max_session_turns = max_session_turns
         self.max_sessions = max_sessions
+        self._clock = clock
+        # Model load state. _loading and _load_failed_at are written by the
+        # load thread; everything else here is touched by the caller only.
+        self._loading = False
+        self._load_failed_at: Optional[float] = None
+        self._announced = False
         self._session_turns: dict[str, list[_SessionTurnRecord]] = {}
         # Track access order for LRU eviction
         self._session_order: list[str] = []
 
     def _get_embedder(self):
-        """Lazy-load the shared embedding service (already used by intent router)."""
+        """Return the shared embedding service once it is loaded, else None.
+
+        Never loads on the calling thread. A service that is not loaded starts
+        one background load, unless one is running or one failed less than
+        LOAD_RETRY_SECONDS ago.
+        """
         try:
+            from ..config import settings
             from ..services.embedding.sentence_transformer import get_embedding_service
-            svc = get_embedding_service()
-            if svc.is_loaded:
-                return svc
-        except Exception:
-            pass
+
+            svc = get_embedding_service(device=settings.intent_router.embedding_device)
+        except Exception as e:
+            logger.warning("Repetition detection unavailable: %s", e)
+            return None
+
+        if svc.is_loaded:
+            if not self._announced:
+                self._announced = True
+                logger.info(
+                    "Repetition detection available (model=%s revision=%s device=%s)",
+                    svc.model_name, svc.revision, svc.device,
+                )
+            return svc
+
+        if self._loading:
+            return None
+        failed_at = self._load_failed_at
+        if failed_at is not None and self._clock() - failed_at < LOAD_RETRY_SECONDS:
+            return None
+
+        self._loading = True
+        threading.Thread(
+            target=self._load, args=(svc,), name="memory-quality-embedder", daemon=True,
+        ).start()
         return None
+
+    def _load(self, svc) -> None:
+        """Load the service on the load thread and record the outcome."""
+        try:
+            svc.load()
+            self._load_failed_at = None
+        except Exception as e:
+            self._load_failed_at = self._clock()
+            logger.warning(
+                "Repetition detection unavailable: embedding model failed to load "
+                "(%s); next attempt in %d s", e, int(LOAD_RETRY_SECONDS),
+            )
+        finally:
+            self._loading = False
 
     def detect(
         self,
