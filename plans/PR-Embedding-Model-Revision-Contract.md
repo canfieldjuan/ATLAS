@@ -238,5 +238,5 @@ Parked hardening: none.
 
 | File | LOC |
 |---|---:|
-| `plans/PR-Embedding-Model-Revision-Contract.md` | 216 |
-| **Total** | **216** |
+| `plans/PR-Embedding-Model-Revision-Contract.md` | 242 |
+| **Total** | **242** |
