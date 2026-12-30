@@ -8,6 +8,8 @@ Implements the accepted contract `plans/PR-Embedding-Model-Revision-Contract.md`
 served on the day of a machine's first download, while the intent router and
 repetition detection compare scores against fixed thresholds.
 
+Diff-budget override: the product change is 57 added lines across three files; the test file that proves the contract's seven criteria is 297 and the plan doc is the rest. The change cannot ship without its tests and the plan is required for a non-Markdown diff, so there is no smaller reviewable piece.
+
 ### Problem-derived contract
 
 - Root cause: the default model's identity was half-stated -- a name in code,
