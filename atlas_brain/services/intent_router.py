@@ -597,6 +597,21 @@ class SemanticIntentRouter:
     def is_loaded(self) -> bool:
         return len(self._route_centroids) > 0
 
+    def _new_embedder(self, embedding_cls):
+        """Build the embedding service from settings, at the configured revision."""
+        embedder = embedding_cls(
+            model_name=self._config.embedding_model,
+            device=self._config.embedding_device,
+            revision=self._config.embedding_revision,
+        )
+        if embedder.revision is None:
+            logger.warning(
+                "Intent router embedding model %s has no pinned revision; "
+                "set ATLAS_INTENT_ROUTER_EMBEDDING_REVISION to pin it",
+                self._config.embedding_model,
+            )
+        return embedder
+
     async def load(self) -> None:
         """Load embedding model and compute route centroids."""
         if self._route_centroids:
@@ -608,10 +623,7 @@ class SemanticIntentRouter:
         logger.info("Loading semantic intent router (model=%s)", self._config.embedding_model)
         start = time.time()
 
-        self._embedder = SentenceTransformerEmbedding(
-            model_name=self._config.embedding_model,
-            device=self._config.embedding_device,
-        )
+        self._embedder = self._new_embedder(SentenceTransformerEmbedding)
 
         # Load in thread to avoid blocking event loop
         loop = asyncio.get_event_loop()
@@ -654,10 +666,7 @@ class SemanticIntentRouter:
         logger.info("Loading semantic intent router (model=%s)", self._config.embedding_model)
         start = time.time()
 
-        self._embedder = SentenceTransformerEmbedding(
-            model_name=self._config.embedding_model,
-            device=self._config.embedding_device,
-        )
+        self._embedder = self._new_embedder(SentenceTransformerEmbedding)
         self._embedder.load()
 
         # Batch all route phrases into a single embed call (1 progress bar, not 26)

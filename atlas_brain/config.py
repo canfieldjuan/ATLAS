@@ -5,6 +5,7 @@ Configuration is loaded from environment variables with sensible defaults.
 """
 
 from pathlib import Path
+import re
 from typing import Annotated, Any, Literal, Optional
 
 from pydantic import (
@@ -19,6 +20,7 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from .services.embedding.sentence_transformer import DEFAULT_EMBEDDING_MODEL
 from .config_defaults import (
     DEFAULT_CONTENT_OPS_DEFLECTION_READONLY_PORT,
     DEFAULT_CONTENT_OPS_MARKETER_VERIFY_PORT,
@@ -1750,9 +1752,29 @@ class IntentRouterConfig(BaseSettings):
 
     enabled: bool = Field(default=True, description="Enable intent router for fast classification")
     embedding_model: str = Field(
-        default="all-MiniLM-L6-v2",
+        default=DEFAULT_EMBEDDING_MODEL,
         description="Sentence-transformers model for semantic embeddings",
     )
+    embedding_revision: Optional[str] = Field(
+        default=None,
+        description=(
+            "Model hub commit id (40 lowercase hex characters) to load "
+            "embedding_model at. Unset: the default model loads at its pinned "
+            "revision and any other model loads by name."
+        ),
+    )
+
+    @field_validator("embedding_revision")
+    @classmethod
+    def validate_embedding_revision(cls, value: Optional[str]) -> Optional[str]:
+        # A branch or tag name can be moved on the hub, so only a full commit
+        # id is a pin.
+        if value is not None and re.fullmatch(r"[0-9a-f]{40}", value) is None:
+            raise ValueError(
+                "ATLAS_INTENT_ROUTER_EMBEDDING_REVISION must be a full "
+                "40-character lowercase hex commit id"
+            )
+        return value
     confidence_threshold: float = Field(
         default=0.50,
         ge=0.0,

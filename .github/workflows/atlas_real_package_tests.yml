@@ -12,6 +12,7 @@ on:
       - "atlas_brain/memory/quality.py"
       - "atlas_brain/services/embedding/**"
       - "tests/conftest.py"
+      - "tests/test_embedding_model_revision.py"
       - "tests/test_memory_quality.py"
       - "tests/test_no_dead_module_stubs.py"
   push:
@@ -24,6 +25,7 @@ on:
       - "atlas_brain/memory/quality.py"
       - "atlas_brain/services/embedding/**"
       - "tests/conftest.py"
+      - "tests/test_embedding_model_revision.py"
       - "tests/test_memory_quality.py"
       - "tests/test_no_dead_module_stubs.py"
   # The model and its packages change outside this repository, so the tests
