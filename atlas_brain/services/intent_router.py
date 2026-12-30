@@ -597,10 +597,12 @@ class SemanticIntentRouter:
     def is_loaded(self) -> bool:
         return len(self._route_centroids) > 0
 
-    def _new_embedder(self, embedding_cls):
-        """Build the embedding service from settings, at the configured revision."""
-        embedder = embedding_cls(
-            model_name=self._config.embedding_model,
+    def _shared_embedder(self):
+        """The process-wide embedding service for this router's settings."""
+        from .embedding.sentence_transformer import get_embedding_service
+
+        embedder = get_embedding_service(
+            self._config.embedding_model,
             device=self._config.embedding_device,
             revision=self._config.embedding_revision,
         )
@@ -618,12 +620,10 @@ class SemanticIntentRouter:
             logger.info("Semantic intent router already loaded")
             return
 
-        from .embedding.sentence_transformer import SentenceTransformerEmbedding
-
         logger.info("Loading semantic intent router (model=%s)", self._config.embedding_model)
         start = time.time()
 
-        self._embedder = self._new_embedder(SentenceTransformerEmbedding)
+        self._embedder = self._shared_embedder()
 
         # Load in thread to avoid blocking event loop
         loop = asyncio.get_event_loop()
@@ -661,12 +661,10 @@ class SemanticIntentRouter:
             logger.info("Semantic intent router already loaded")
             return
 
-        from .embedding.sentence_transformer import SentenceTransformerEmbedding
-
         logger.info("Loading semantic intent router (model=%s)", self._config.embedding_model)
         start = time.time()
 
-        self._embedder = self._new_embedder(SentenceTransformerEmbedding)
+        self._embedder = self._shared_embedder()
         self._embedder.load()
 
         # Batch all route phrases into a single embed call (1 progress bar, not 26)
@@ -690,10 +688,8 @@ class SemanticIntentRouter:
         )
 
     def unload(self) -> None:
-        """Unload model and free memory."""
-        if self._embedder is not None:
-            self._embedder.unload()
-            self._embedder = None
+        """Drop the router's state. The embedding service is shared and stays loaded."""
+        self._embedder = None
         if self._fallback_llm is not None:
             self._fallback_llm.unload()
             self._fallback_llm = None

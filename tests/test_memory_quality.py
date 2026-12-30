@@ -2,6 +2,7 @@
 
 import inspect
 import sys
+import time
 import types
 import zlib
 from unittest.mock import patch
@@ -324,41 +325,44 @@ class TestRepetitionDetection:
         with patch.dict(sys.modules, {"sentence_transformers": _word_count_package()}):
             yield
 
-    @pytest.fixture(autouse=True)
-    def _loaded_embedding_service(self, model_package):
+    def _new_detector(self):
+        return MemoryQualityDetector()
+
+    @pytest.fixture
+    def detector(self, model_package):
+        """A detector whose own first turn loaded the model, as in the service."""
+        from atlas_brain.config import settings
         from atlas_brain.services.embedding.sentence_transformer import get_embedding_service
-        svc = get_embedding_service()
-        before = (svc._model, svc._dimension)
-        svc._model = None
-        svc.load()
-        try:
-            yield
-        finally:
-            svc._model, svc._dimension = before
 
-    def setup_method(self):
-        self.detector = MemoryQualityDetector()
+        detector = self._new_detector()
+        detector.detect("sess-first-turn", "the first turn starts the model load")
+        service = get_embedding_service(device=settings.intent_router.embedding_device)
+        deadline = time.monotonic() + 120
+        while not service.is_loaded:
+            assert time.monotonic() < deadline, "the embedding model did not load"
+            time.sleep(0.01)
+        return detector
 
-    def test_exact_repeat_detected(self):
+    def test_exact_repeat_detected(self, detector):
         text = "What's the weather like today?"
         # First turn -- no repetition
-        sig1 = self.detector.detect("sess-rep", text, turn_id="turn-1")
+        sig1 = detector.detect("sess-rep", text, turn_id="turn-1")
         assert sig1.repetition is False
 
         # Exact repeat -- should be detected
-        sig2 = self.detector.detect("sess-rep", text, turn_id="turn-2")
+        sig2 = detector.detect("sess-rep", text, turn_id="turn-2")
         assert sig2.repetition is True
         assert sig2.repetition_of_turn_id == "turn-1"
         assert sig2.repetition_similarity is not None
         assert sig2.repetition_similarity > 0.95
 
-    def test_semantic_repeat_detected(self):
+    def test_semantic_repeat_detected(self, detector):
         # First turn
-        self.detector.detect(
+        detector.detect(
             "sess-sem", "What is the temperature outside?", turn_id="turn-1",
         )
         # Semantic rephrase
-        sig = self.detector.detect(
+        sig = detector.detect(
             "sess-sem", "How warm is it outside right now?", turn_id="turn-2",
         )
         # Semantic similarity should be reasonably high
@@ -366,32 +370,41 @@ class TestRepetitionDetection:
         # The test verifies the mechanism works, not a specific threshold
         assert sig.detection_ms > 0
 
-    def test_different_question_not_flagged(self):
-        self.detector.detect(
+    def test_different_question_not_flagged(self, detector):
+        detector.detect(
             "sess-diff", "Turn on the kitchen lights", turn_id="turn-1",
         )
-        sig = self.detector.detect(
+        sig = detector.detect(
             "sess-diff", "What's the weather like today?", turn_id="turn-2",
         )
         assert sig.repetition is False
 
-    def test_cross_session_isolation(self):
+    def test_cross_session_isolation(self, detector):
         text = "Set a timer for 5 minutes"
-        self.detector.detect("sess-A", text, turn_id="turn-A1")
+        detector.detect("sess-A", text, turn_id="turn-A1")
 
         # Different session -- should not detect repetition from sess-A
-        sig = self.detector.detect("sess-B", text, turn_id="turn-B1")
+        sig = detector.detect("sess-B", text, turn_id="turn-B1")
         assert sig.repetition is False
 
 
 @pytest.mark.real_packages
 class TestRepetitionDetectionRealModel(TestRepetitionDetection):
-    """The same tests against the real sentence-transformers model."""
+    """The same tests on the real model, through the process-wide detector."""
 
     @pytest.fixture
     def model_package(self):
         pytest.importorskip("sentence_transformers")
         yield
+
+    def _new_detector(self):
+        return get_quality_detector()
+
+    def test_reworded_repeat_detected(self, detector):
+        detector.detect("sess-reworded", "What's the weather like today?", turn_id="turn-1")
+        sig = detector.detect("sess-reworded", "How is the weather today?", turn_id="turn-2")
+        assert sig.repetition is True
+        assert sig.repetition_of_turn_id == "turn-1"
 
 
 # ---------------------------------------------------------------------------

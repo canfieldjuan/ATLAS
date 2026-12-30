@@ -305,6 +305,23 @@ def _restore_own_modules():
 
 
 @pytest.fixture(autouse=True)
+def _fresh_embedding_services():
+    """Start and end every test with no shared embedding service.
+
+    The services are process-wide. Without this, a model one test loaded,
+    often a stand-in, would be the loaded model of the next test.
+    """
+    def reset():
+        module = sys.modules.get("atlas_brain.services.embedding.sentence_transformer")
+        if module is not None:
+            module.reset_embedding_services()
+
+    reset()
+    yield
+    reset()
+
+
+@pytest.fixture(autouse=True)
 def _disable_leads_ntfy_topic(monkeypatch):
     """Repo-wide safety: keep the new-lead push OFF in EVERY test, regardless of
     the checkout's .env, so no route-level test in any module can publish fake
