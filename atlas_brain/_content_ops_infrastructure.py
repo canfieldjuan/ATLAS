@@ -32,7 +32,9 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping, Sequence
+import logging
 from pathlib import Path
+import threading
 from typing import Any
 
 from extracted_content_pipeline.campaign_ports import (
@@ -48,6 +50,14 @@ from extracted_content_pipeline.embedding_port import EmbeddingPort
 CONTENT_OPS_FAQ_EMBEDDING_MODEL = "mixedbread-ai/mxbai-embed-large-v1"
 CONTENT_OPS_FAQ_EMBEDDING_REVISION = "b33106f585b9ce46904ad7443a3b52b7a63e231c"
 CONTENT_OPS_FAQ_EMBEDDING_DEVICE = "cpu"
+
+logger = logging.getLogger("atlas.content_ops.infrastructure")
+
+# One embed call at a time on the FAQ model. FAQ builds run in worker threads,
+# and the third-party model gives no guarantee for concurrent encodes. The
+# lock is shared by every port because ports are built per run and they all
+# hold the one service the provider keeps for the FAQ identity.
+_FAQ_EMBED_LOCK = threading.Lock()
 
 
 class _HostLLMClient:
@@ -175,7 +185,19 @@ class _HostEmbeddingPort:
         normalized = [str(text or "") for text in texts]
         if not normalized:
             return ()
-        embeddings = self._host.embed_batch(normalized)
+        with _FAQ_EMBED_LOCK:
+            try:
+                embeddings = self._host.embed_batch(normalized)
+            except Exception as exc:
+                # The FAQ builder treats a raised error as "no merges from
+                # embeddings" and says nothing, so this is the one place a
+                # failed load or encode is reported.
+                logger.warning(
+                    "FAQ embedding failed (model=%s): %s",
+                    getattr(self._host, "model_name", "unknown"),
+                    exc,
+                )
+                raise
         values = embeddings.tolist() if hasattr(embeddings, "tolist") else embeddings
         return tuple(_embedding_row_to_tuple(row) for row in values)
 

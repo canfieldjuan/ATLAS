@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter, defaultdict
 from collections.abc import Callable, ItemsView, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
+from functools import partial
 import math
 import re
 from typing import Any
@@ -658,7 +660,8 @@ class TicketFAQMarkdownService:
             else self.config.embedding_port
         )
         title_text = title or self.config.title
-        result = build_ticket_faq_markdown(
+        build = partial(
+            build_ticket_faq_markdown,
             normalized.opportunities,
             title=title_text,
             max_items=resolved_max_items,
@@ -673,6 +676,15 @@ class TicketFAQMarkdownService:
             vocabulary_gap_rules=resolved_vocabulary_gap_rules,
             embedding_port=resolved_embedding_port,
         )
+        # A port may load and run an embedding model, which blocks for as long
+        # as the model takes. That build runs in a worker thread so the event
+        # loop keeps serving; the run still waits for it, so the result never
+        # depends on whether the model was already loaded. With no port the
+        # build stays on the calling thread.
+        if resolved_embedding_port is not None:
+            result = await asyncio.to_thread(build)
+        else:
+            result = build()
         result = replace(
             result,
             warnings=(
