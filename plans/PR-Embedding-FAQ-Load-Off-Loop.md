@@ -102,7 +102,7 @@ Runs that wait on the lock each hold one executor thread while they wait.
   deployed process never takes the new branch.
 - Not covered: the real mxbai model. It is not in this machine's cache; the
   stand-in sits at the third-party boundary.
-- Reviewer rules triggered: R2, R8.
+- Reviewer rules triggered: R1, R2, R8, R10.
 
 ### Closure declarations
 
@@ -137,7 +137,7 @@ calling-thread branch.
 
 `generate` builds a `functools.partial` over `build_ticket_faq_markdown`
 with the same arguments it passed before, then awaits
-`asyncio.to_thread(build)` if a port was resolved and calls `build()`
+`asyncio.to_thread` on it if a port was resolved and calls it directly
 otherwise. Everything after it, including the draft save, is unchanged and
 runs on the loop.
 
