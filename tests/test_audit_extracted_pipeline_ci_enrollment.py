@@ -215,6 +215,65 @@ def test_audit_reports_missing_push_filter(tmp_path: Path) -> None:
     assert not audit.ok
 
 
+def test_audit_reports_runner_test_outside_both_filters(tmp_path: Path) -> None:
+    audit = _load_ci_enrollment_auditor().audit_ci_enrollment(
+        _repo(
+            tmp_path,
+            runner_paths=(
+                "tests/test_extracted_content_alpha.py",
+                "tests/test_mcp_other_name.py",
+            ),
+        )
+    )
+
+    assert audit.candidates == ("tests/test_extracted_content_alpha.py",)
+    assert audit.missing_from_runner == ()
+    assert audit.missing_from_pull_request_filters == ("tests/test_mcp_other_name.py",)
+    assert audit.missing_from_push_filters == ("tests/test_mcp_other_name.py",)
+    assert not audit.ok
+
+
+def test_audit_reports_runner_test_outside_one_filter(tmp_path: Path) -> None:
+    both = ("tests/test_extracted_content_*.py", "tests/test_mcp_other_name.py")
+    audit = _load_ci_enrollment_auditor().audit_ci_enrollment(
+        _repo(
+            tmp_path,
+            runner_paths=(
+                "tests/test_extracted_content_alpha.py",
+                "tests/test_mcp_other_name.py",
+            ),
+            pull_request_filters=both,
+        )
+    )
+
+    assert audit.missing_from_pull_request_filters == ()
+    assert audit.missing_from_push_filters == ("tests/test_mcp_other_name.py",)
+    assert not audit.ok
+
+
+def test_audit_accepts_runner_test_named_in_both_filters(tmp_path: Path) -> None:
+    both = ("tests/test_extracted_content_*.py", "tests/test_mcp_other_name.py")
+    audit = _load_ci_enrollment_auditor().audit_ci_enrollment(
+        _repo(
+            tmp_path,
+            runner_paths=(
+                "tests/test_extracted_content_alpha.py",
+                "tests/test_mcp_other_name.py",
+            ),
+            pull_request_filters=both,
+            push_filters=both,
+        )
+    )
+
+    assert audit.ok, audit.failures
+
+
+def test_audit_of_this_repository_passes() -> None:
+    audit = _load_ci_enrollment_auditor().audit_ci_enrollment(REPO_ROOT)
+
+    assert audit.ok, audit.failures
+
+
 def test_audit_reports_zero_candidate_scan(tmp_path: Path) -> None:
     audit = _load_ci_enrollment_auditor().audit_ci_enrollment(
         _repo(tmp_path, include_candidate=False)

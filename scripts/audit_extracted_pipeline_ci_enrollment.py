@@ -361,6 +361,9 @@ def audit_ci_enrollment(
     runner = runner_path or root / "scripts/run_extracted_pipeline_checks.sh"
     candidates = enrollment_candidate_tests(root, patterns)
     runner_paths = runner_test_paths(runner.read_text(encoding="utf-8"))
+    # Every test the runner runs must also start the job when it is edited,
+    # whatever its name; otherwise an edit can break the job unseen.
+    triggering_tests = tuple(sorted(set(candidates) | runner_paths))
     workflow_text = workflow.read_text(encoding="utf-8")
     workflow_errors: list[str] = []
 
@@ -382,11 +385,11 @@ def audit_ci_enrollment(
             path for path in candidates if path not in runner_paths
         ),
         missing_from_pull_request_filters=tuple(
-            path for path in candidates
+            path for path in triggering_tests
             if not covered_by_path_filter(path, pull_request_filters)
         ),
         missing_from_push_filters=tuple(
-            path for path in candidates
+            path for path in triggering_tests
             if not covered_by_path_filter(path, push_filters)
         ),
         atlas_brain_test_errors=atlas_brain_test_workflow_errors(

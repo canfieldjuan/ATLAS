@@ -7,6 +7,34 @@ on:
   pull_request:
     paths:
       - ".github/workflows/extracted_pipeline_checks.yml"
+      - "requirements.txt"
+      - "tests/test_alerts.py"
+      - "tests/test_cleanup_content_ops_faq_macro_sandbox.py"
+      - "tests/test_docs_no_raw_deflection_request_ids.py"
+      - "tests/test_export_content_ops_cfpb_sources.py"
+      - "tests/test_export_content_ops_review_sources.py"
+      - "tests/test_extracted_b2b_batch_utils.py"
+      - "tests/test_extracted_brand_voice.py"
+      - "tests/test_extracted_csv_export.py"
+      - "tests/test_extracted_parse_retry_helpers.py"
+      - "tests/test_extracted_pipeline_notify.py"
+      - "tests/test_extracted_podcast_extraction.py"
+      - "tests/test_extracted_podcast_quality.py"
+      - "tests/test_extracted_podcast_repurpose_generation.py"
+      - "tests/test_extracted_podcast_transcript_import.py"
+      - "tests/test_extracted_product_utilities.py"
+      - "tests/test_extracted_quality_gate_landing_page_pack.py"
+      - "tests/test_extracted_quality_gate_report_pack.py"
+      - "tests/test_extracted_quality_gate_sales_brief_pack.py"
+      - "tests/test_extracted_quote_card_postgres.py"
+      - "tests/test_extracted_stat_card_postgres.py"
+      - "tests/test_extracted_storage_jsonb_helpers.py"
+      - "tests/test_faq_macro_writeback_sandbox_lifecycle.py"
+      - "tests/test_mcp_content_ops_marketer_verify.py"
+      - "tests/test_send_content_ops_deflection_report_deliveries.py"
+      - "tests/test_setup_content_ops_zendesk_credentials.py"
+      - "tests/test_start_content_ops_marketer_verify_chatgpt_adapter_oauth_server.py"
+      - "tests/test_start_content_ops_marketer_verify_oauth_server.py"
       - "docs/extraction/validation/**"
       - "extracted_content_pipeline/**"
       - "extracted_reasoning_core/**"
@@ -160,6 +188,34 @@ on:
   push:
     paths:
       - ".github/workflows/extracted_pipeline_checks.yml"
+      - "requirements.txt"
+      - "tests/test_alerts.py"
+      - "tests/test_cleanup_content_ops_faq_macro_sandbox.py"
+      - "tests/test_docs_no_raw_deflection_request_ids.py"
+      - "tests/test_export_content_ops_cfpb_sources.py"
+      - "tests/test_export_content_ops_review_sources.py"
+      - "tests/test_extracted_b2b_batch_utils.py"
+      - "tests/test_extracted_brand_voice.py"
+      - "tests/test_extracted_csv_export.py"
+      - "tests/test_extracted_parse_retry_helpers.py"
+      - "tests/test_extracted_pipeline_notify.py"
+      - "tests/test_extracted_podcast_extraction.py"
+      - "tests/test_extracted_podcast_quality.py"
+      - "tests/test_extracted_podcast_repurpose_generation.py"
+      - "tests/test_extracted_podcast_transcript_import.py"
+      - "tests/test_extracted_product_utilities.py"
+      - "tests/test_extracted_quality_gate_landing_page_pack.py"
+      - "tests/test_extracted_quality_gate_report_pack.py"
+      - "tests/test_extracted_quality_gate_sales_brief_pack.py"
+      - "tests/test_extracted_quote_card_postgres.py"
+      - "tests/test_extracted_stat_card_postgres.py"
+      - "tests/test_extracted_storage_jsonb_helpers.py"
+      - "tests/test_faq_macro_writeback_sandbox_lifecycle.py"
+      - "tests/test_mcp_content_ops_marketer_verify.py"
+      - "tests/test_send_content_ops_deflection_report_deliveries.py"
+      - "tests/test_setup_content_ops_zendesk_credentials.py"
+      - "tests/test_start_content_ops_marketer_verify_chatgpt_adapter_oauth_server.py"
+      - "tests/test_start_content_ops_marketer_verify_oauth_server.py"
       - "docs/extraction/validation/**"
       - "extracted_content_pipeline/**"
       - "extracted_reasoning_core/**"
@@ -340,6 +396,11 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install pytest pytest-asyncio beautifulsoup4 httpx PyJWT pyyaml pydantic-settings markdown 'fastapi<0.137' python-multipart slowapi 'fpdf2>=2.8.0'
+          # tests/test_mcp_content_ops_marketer_verify.py imports the real MCP
+          # SDK. Install it at the version requirements.txt pins; the step
+          # fails if that pin is missing.
+          mcp_pin="$(grep -E '^mcp==' requirements.txt)"
+          python -m pip install "$mcp_pin"
 
       - name: Run extracted pipeline checks
         run: bash scripts/run_extracted_pipeline_checks.sh
