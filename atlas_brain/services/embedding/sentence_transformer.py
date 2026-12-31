@@ -4,11 +4,16 @@ Sentence Transformer embedding service.
 Uses sentence-transformers models (default: all-MiniLM-L6-v2, 384 dimensions) for semantic embeddings.
 """
 
+from __future__ import annotations
+
 import logging
 import threading
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
-import numpy as np
+if TYPE_CHECKING:
+    # Annotations only. atlas_brain.config imports this module for the default
+    # model's name, and must stay importable where numpy is not installed.
+    import numpy as np
 
 logger = logging.getLogger("atlas.services.embedding")
 

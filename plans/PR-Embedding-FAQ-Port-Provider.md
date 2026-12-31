@@ -31,11 +31,13 @@ Max files: 5
 1. `atlas_brain/services/embedding/sentence_transformer.py` --
    `get_embedding_service` gains `local_files_only=False` and keys the
    table on (model name, revision, device, load policy).
+   Its `numpy` import becomes annotation-only (see Intentional).
 2. `atlas_brain/_content_ops_infrastructure.py` --
    `build_content_ops_faq_embedding_port()` takes no argument and returns an
    adapter over the provider's service for the FAQ identity. The module
    variable `_CONTENT_OPS_FAQ_EMBEDDING_PORT` is gone.
-3. `tests/test_embedding_faq_port_provider.py` (new) -- C1 to C7.
+3. `tests/test_embedding_faq_port_provider.py` (new) -- C1 to C7, and the
+   import of settings and the provider where numpy is not installed.
 4. `tests/test_atlas_content_ops_infrastructure.py` -- the test that passed
    a fake service class and asserted on its arguments is removed (C9), with
    the four imports only it used.
@@ -150,6 +152,15 @@ unrepresentable | justified.
   `tests/test_embedding_shared_service.py`: it tests the provider and its
   third holder, and runs in the unit gate like its siblings.
 
+- **`numpy` is imported for annotations only in the embedding module.**
+  Since #2603 `atlas_brain/config.py` imports that module for the default
+  model's name, and the module imported `numpy` at the top, so settings
+  could not be imported where `numpy` is absent. The `extracted-checks` CI
+  job is such a place; it runs only when Content Ops paths change, and this
+  PR is the first to trigger it since. The module uses `numpy` in three
+  annotations and nowhere else, so the import moves under `TYPE_CHECKING`.
+  Fixed here because it is the same file and the job blocks this PR.
+
 ## Deferred
 
 - The FAQ model's first load runs on the event loop
@@ -175,6 +186,8 @@ Parked hardening: none.
   `tests/test_memory_quality.py` in the ordinary run, with the database port
   pointed away from the live database and no GPU visible.
 - The new file five times in a row, for the threaded test.
+- With `numpy` made unimportable, `import atlas_brain.config` failed before
+  the change and succeeds after it; the new subprocess test holds that.
 - Three mutations, each restored afterwards and each failing at least two
   new tests: load policy left out of the identity; the port constructs its
   own service; the port allows the network.
@@ -184,8 +197,8 @@ Parked hardening: none.
 | File | LOC |
 |---|---:|
 | `atlas_brain/_content_ops_infrastructure.py` | 42 |
-| `atlas_brain/services/embedding/sentence_transformer.py` | 28 |
-| `plans/PR-Embedding-FAQ-Port-Provider.md` | 191 |
+| `atlas_brain/services/embedding/sentence_transformer.py` | 37 |
+| `plans/PR-Embedding-FAQ-Port-Provider.md` | 204 |
 | `tests/test_atlas_content_ops_infrastructure.py` | 29 |
-| `tests/test_embedding_faq_port_provider.py` | 278 |
-| **Total** | **568** |
+| `tests/test_embedding_faq_port_provider.py` | 307 |
+| **Total** | **619** |

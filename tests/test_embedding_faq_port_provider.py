@@ -7,6 +7,7 @@ the embedding service, the provider, the detector and the FAQ builder are the
 real ones.
 """
 
+import subprocess
 import sys
 import threading
 import time
@@ -276,3 +277,31 @@ def test_rows_the_model_places_close_together_are_merged(package):
     assert len(result.items) == 1
     assert result.items[0]["source_ids"] == ("auto-1", "auto-2")
     assert result.non_repeat_ticket_count == 0
+
+
+# -- Settings import where numpy is not installed ------------------------------
+
+
+def test_settings_and_the_provider_import_where_numpy_is_not_installed():
+    """The extracted-pipeline CI job has no numpy and imports atlas_brain.config."""
+    program = """
+import sys
+
+class _NoNumpy:
+    def find_spec(self, name, path=None, target=None):
+        if name == "numpy" or name.startswith("numpy."):
+            raise ModuleNotFoundError("No module named 'numpy'")
+
+sys.meta_path.insert(0, _NoNumpy())
+import atlas_brain.config
+from atlas_brain.services.embedding.sentence_transformer import get_embedding_service
+
+get_embedding_service(device="cpu")
+assert "numpy" not in sys.modules
+print("imported")
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", program], capture_output=True, text=True, timeout=120
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stdout.strip() == "imported"
