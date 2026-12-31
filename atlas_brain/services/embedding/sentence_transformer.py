@@ -4,11 +4,16 @@ Sentence Transformer embedding service.
 Uses sentence-transformers models (default: all-MiniLM-L6-v2, 384 dimensions) for semantic embeddings.
 """
 
+from __future__ import annotations
+
 import logging
 import threading
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
-import numpy as np
+if TYPE_CHECKING:
+    # Annotations only. atlas_brain.config imports this module for the default
+    # model's name, and must stay importable where numpy is not installed.
+    import numpy as np
 
 logger = logging.getLogger("atlas.services.embedding")
 
@@ -155,10 +160,14 @@ class SentenceTransformerEmbedding:
         return "[" + ",".join(str(float(x)) for x in embedding) + "]"
 
 
-# One service per identity (model name, revision, device) for the life of the
-# process. Holders that ask for the same identity get the same object, so the
-# model is in memory once and is loaded once.
-_services: dict[tuple[str, Optional[str], str], SentenceTransformerEmbedding] = {}
+# One service per identity (model name, revision, device, load policy) for the
+# life of the process. Holders that ask for the same identity get the same
+# object, so the model is in memory once and is loaded once. The load policy
+# is part of the identity because one object has one: a holder that refuses
+# the network must never share a service whose load may use it.
+_services: dict[
+    tuple[str, Optional[str], str, bool], SentenceTransformerEmbedding
+] = {}
 _services_lock = threading.Lock()
 
 
@@ -167,18 +176,30 @@ def get_embedding_service(
     *,
     device: str = "cpu",
     revision: Optional[str] = None,
+    local_files_only: bool = False,
 ) -> SentenceTransformerEmbedding:
     """Return the process-wide embedding service for one identity.
 
     The device is always named. ``None`` would let the third-party package
     choose, and it chooses the GPU when one is present.
+
+    ``local_files_only`` is the load policy: true means the load uses files
+    already on disk and never the network.
     """
     if not isinstance(device, str) or not device:
         raise ValueError("embedding device must be named, for example 'cpu'")
     candidate = SentenceTransformerEmbedding(
-        model_name=model_name, device=device, revision=revision
+        model_name=model_name,
+        device=device,
+        revision=revision,
+        local_files_only=local_files_only,
     )
-    identity = (candidate.model_name, candidate.revision, device)
+    identity = (
+        candidate.model_name,
+        candidate.revision,
+        device,
+        candidate.local_files_only,
+    )
     with _services_lock:
         return _services.setdefault(identity, candidate)
 
