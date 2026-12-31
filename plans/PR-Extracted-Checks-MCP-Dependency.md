@@ -136,7 +136,7 @@ Parked hardening: none.
 | File | LOC |
 |---|---:|
 | `.github/workflows/extracted_pipeline_checks.yml` | 61 |
-| `plans/PR-Extracted-Checks-MCP-Dependency.md` | 138 |
+| `plans/PR-Extracted-Checks-MCP-Dependency.md` | 142 |
 | `scripts/audit_extracted_pipeline_ci_enrollment.py` | 7 |
 | `tests/test_audit_extracted_pipeline_ci_enrollment.py` | 59 |
-| **Total** | **265** |
+| **Total** | **269** |
