@@ -207,6 +207,6 @@ Parked hardening: none.
 |---|---:|
 | `atlas_brain/_content_ops_infrastructure.py` | 24 |
 | `extracted_content_pipeline/ticket_faq_markdown.py` | 14 |
-| `plans/PR-Embedding-FAQ-Load-Off-Loop.md` | 190 |
+| `plans/PR-Embedding-FAQ-Load-Off-Loop.md` | 212 |
 | `tests/test_embedding_faq_load_off_loop.py` | 378 |
-| **Total** | **606** |
+| **Total** | **628** |
