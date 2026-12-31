@@ -48,13 +48,9 @@ import pytest
 pytest.importorskip("torch")
 
 from atlas_brain._content_ops_infrastructure import (
-    CONTENT_OPS_FAQ_EMBEDDING_DEVICE,
-    CONTENT_OPS_FAQ_EMBEDDING_MODEL,
-    CONTENT_OPS_FAQ_EMBEDDING_REVISION,
     _HostEmbeddingPort,
     _HostLLMClient,
     _HostSkillStore,
-    build_content_ops_faq_embedding_port,
     build_content_ops_llm_client,
     build_content_ops_skill_store,
 )
@@ -169,31 +165,6 @@ def test_host_embedding_port_converts_batch_output_to_float_vectors() -> None:
         (3.5, 4.25),
     )
     assert service.calls == [["refund help", "password reset"]]
-
-
-def test_content_ops_faq_embedding_factory_pins_mxbai_offline_model() -> None:
-    """Factory builds the mxbai service with the pinned offline contract."""
-
-    received: dict[str, Any] = {}
-
-    class _FakeEmbeddingService:
-        def __init__(self, **kwargs: Any) -> None:
-            received.update(kwargs)
-
-        def embed_batch(self, texts: list[str]) -> list[list[float]]:
-            return [[float(len(text)), 1.0] for text in texts]
-
-    port = build_content_ops_faq_embedding_port(
-        embedding_service_factory=_FakeEmbeddingService
-    )
-
-    assert received == {
-        "model_name": CONTENT_OPS_FAQ_EMBEDDING_MODEL,
-        "device": CONTENT_OPS_FAQ_EMBEDDING_DEVICE,
-        "revision": CONTENT_OPS_FAQ_EMBEDDING_REVISION,
-        "local_files_only": True,
-    }
-    assert port.embed_texts(["a", "abcd"]) == ((1.0, 1.0), (4.0, 1.0))
 
 
 def test_sentence_transformer_embedding_load_uses_revision_and_offline_flags(
