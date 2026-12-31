@@ -180,9 +180,9 @@ Parked hardening: none.
 
 | File | LOC |
 |---|---:|
-| `atlas_brain/_content_ops_infrastructure.py` | 17 |
-| `atlas_brain/services/embedding/sentence_transformer.py` | 22 |
+| `atlas_brain/_content_ops_infrastructure.py` | 42 |
+| `atlas_brain/services/embedding/sentence_transformer.py` | 28 |
 | `plans/PR-Embedding-FAQ-Port-Provider.md` | 188 |
-| `tests/test_atlas_content_ops_infrastructure.py` | 0 |
+| `tests/test_atlas_content_ops_infrastructure.py` | 29 |
 | `tests/test_content_ops_faq_embedding_provider.py` | 278 |
-| **Total** | **505** |
+| **Total** | **565** |
