@@ -59,7 +59,7 @@ Max files: 4
 - Not covered: edits to application modules the runner's tests import do
   not start the job unless a filter already names them. That is how the
   `numpy` break from #2603 went unseen until #2607. See Deferred.
-- Reviewer rules triggered: R2, R14.
+- Reviewer rules triggered: R2, R10, R12, R14.
 
 ### Closure declarations
 
