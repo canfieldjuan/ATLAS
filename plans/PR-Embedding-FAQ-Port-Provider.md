@@ -35,7 +35,7 @@ Max files: 5
    `build_content_ops_faq_embedding_port()` takes no argument and returns an
    adapter over the provider's service for the FAQ identity. The module
    variable `_CONTENT_OPS_FAQ_EMBEDDING_PORT` is gone.
-3. `tests/test_content_ops_faq_embedding_provider.py` (new) -- C1 to C7.
+3. `tests/test_embedding_faq_port_provider.py` (new) -- C1 to C7.
 4. `tests/test_atlas_content_ops_infrastructure.py` -- the test that passed
    a fake service class and asserted on its arguments is removed (C9), with
    the four imports only it used.
@@ -119,7 +119,7 @@ the flag on here would leave the booster skipped until the model is cached.
 - `atlas_brain/services/embedding/sentence_transformer.py`
 - `plans/PR-Embedding-FAQ-Port-Provider.md`
 - `tests/test_atlas_content_ops_infrastructure.py`
-- `tests/test_content_ops_faq_embedding_provider.py`
+- `tests/test_embedding_faq_port_provider.py`
 
 ## Mechanism
 
@@ -146,6 +146,9 @@ unrepresentable | justified.
 - **The new tests carry their own small stand-in package** instead of
   importing the one in `tests/test_embedding_shared_service.py`, so that
   file stays unedited (C8) and the FAQ tests can place texts close together.
+- **The new test file is named with the embedding tests,** next to
+  `tests/test_embedding_shared_service.py`: it tests the provider and its
+  third holder, and runs in the unit gate like its siblings.
 
 ## Deferred
 
@@ -182,7 +185,7 @@ Parked hardening: none.
 |---|---:|
 | `atlas_brain/_content_ops_infrastructure.py` | 42 |
 | `atlas_brain/services/embedding/sentence_transformer.py` | 28 |
-| `plans/PR-Embedding-FAQ-Port-Provider.md` | 188 |
+| `plans/PR-Embedding-FAQ-Port-Provider.md` | 191 |
 | `tests/test_atlas_content_ops_infrastructure.py` | 29 |
-| `tests/test_content_ops_faq_embedding_provider.py` | 278 |
-| **Total** | **565** |
+| `tests/test_embedding_faq_port_provider.py` | 278 |
+| **Total** | **568** |
