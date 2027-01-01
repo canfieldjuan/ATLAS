@@ -4420,3 +4420,260 @@ async def test_real_postgres_concurrent_runners_apply_each_migration_once(tmp_pa
                 await p.close()
         await admin.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
         await admin.close()
+
+
+# --- Start-up content integrity log split by attestation ---------------------
+# plans/PR-Migration-Integrity-Log-Split-Contract.md, criteria C1 to C7 and C10.
+
+_ATTESTED_LOG_PREFIX = "Migration content evidence attested as reviewed history:"
+_UNATTESTED_LOG_PREFIX = "Migration content integrity mismatch:"
+
+
+def _content_integrity_log_messages(caplog, level, prefix):
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "atlas.storage.migrations"
+        and record.levelno == level
+        and record.getMessage().startswith(prefix)
+    ]
+
+
+def _content_integrity_log_lines(caplog):
+    """Return (INFO attested lines, ERROR unattested lines) and assert no strays."""
+    info = _content_integrity_log_messages(caplog, logging.INFO, _ATTESTED_LOG_PREFIX)
+    error = _content_integrity_log_messages(
+        caplog, logging.ERROR, _UNATTESTED_LOG_PREFIX
+    )
+    every_level = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "atlas.storage.migrations"
+        and record.getMessage().startswith(
+            (_ATTESTED_LOG_PREFIX, _UNATTESTED_LOG_PREFIX)
+        )
+    ]
+    assert sorted(every_level) == sorted(info + error)
+    return info, error
+
+
+class _AttestationTransportFailurePool(_AttestedReconciliationPool):
+    async def fetchrow(self, query, *args):
+        raise RuntimeError("injected attestation transport failure")
+
+
+def _count_real_attestations(monkeypatch):
+    """Count calls while still running the real attestation function."""
+    from atlas_brain.storage.migrations import reconciliation
+
+    real = reconciliation.attest_known_historical_migration_reconciliations
+    calls = []
+
+    async def counting(executor, migration_files, *, candidate_names):
+        calls.append(frozenset(candidate_names))
+        return await real(
+            executor,
+            migration_files,
+            candidate_names=candidate_names,
+        )
+
+    monkeypatch.setattr(
+        reconciliation,
+        "attest_known_historical_migration_reconciliations",
+        counting,
+    )
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_all_attested_content_evidence_is_logged_at_info_only(tmp_path, caplog):
+    from atlas_brain.storage.migrations import run_migrations
+
+    pool = _AttestedReconciliationPool()
+    mismatched = _stage_historical_387_mismatch(tmp_path, pool)
+    missing_source = _stage_historical_382_missing_source(pool)
+    caplog.set_level(logging.INFO, logger="atlas.storage.migrations")
+
+    await run_migrations(pool, migrations_dir=tmp_path)
+
+    info, error = _content_integrity_log_lines(caplog)
+    assert info == [
+        f"{_ATTESTED_LOG_PREFIX} mismatched={mismatched.migration_name} "
+        f"missing_source={missing_source.migration_name}"
+    ]
+    assert error == []
+    assert pool.applied_sql == []
+
+
+@pytest.mark.asyncio
+async def test_unreviewed_content_evidence_is_logged_at_error_only(tmp_path, caplog):
+    from atlas_brain.storage.migrations import run_migrations
+
+    pool = _AttestedReconciliationPool()
+    (tmp_path / "900_other_recorded.sql").write_text("SELECT 900")
+    pool.records.append((900, "900_other_recorded", "f" * 64))
+    pool.records.append((-12, "899_source_removed", "e" * 64))
+    caplog.set_level(logging.INFO, logger="atlas.storage.migrations")
+
+    await run_migrations(pool, migrations_dir=tmp_path)
+
+    info, error = _content_integrity_log_lines(caplog)
+    assert info == []
+    assert error == [
+        f"{_UNATTESTED_LOG_PREFIX} mismatched=900_other_recorded "
+        "missing_source=899_source_removed"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_mixed_content_evidence_puts_each_name_in_exactly_one_line(
+    tmp_path,
+    caplog,
+):
+    from atlas_brain.storage.migrations import run_migrations
+
+    pool = _AttestedReconciliationPool()
+    mismatched = _stage_historical_387_mismatch(tmp_path, pool)
+    missing_source = _stage_historical_382_missing_source(pool)
+    (tmp_path / "900_other_recorded.sql").write_text("SELECT 900")
+    pool.records.append((900, "900_other_recorded", "f" * 64))
+    caplog.set_level(logging.INFO, logger="atlas.storage.migrations")
+
+    await run_migrations(pool, migrations_dir=tmp_path)
+
+    info, error = _content_integrity_log_lines(caplog)
+    assert info == [
+        f"{_ATTESTED_LOG_PREFIX} mismatched={mismatched.migration_name} "
+        f"missing_source={missing_source.migration_name}"
+    ]
+    assert error == [
+        f"{_UNATTESTED_LOG_PREFIX} mismatched=900_other_recorded missing_source=none"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_reviewed_name_that_fails_attestation_stays_at_error(tmp_path, caplog):
+    from atlas_brain.storage.migrations import run_migrations
+
+    pool = _AttestedReconciliationPool(zero_active_null_period_rows=False)
+    mismatched = _stage_historical_387_mismatch(tmp_path, pool)
+    missing_source = _stage_historical_382_missing_source(pool)
+    caplog.set_level(logging.INFO, logger="atlas.storage.migrations")
+
+    await run_migrations(pool, migrations_dir=tmp_path)
+
+    info, error = _content_integrity_log_lines(caplog)
+    assert info == [
+        f"{_ATTESTED_LOG_PREFIX} mismatched=none "
+        f"missing_source={missing_source.migration_name}"
+    ]
+    assert error == [
+        f"{_UNATTESTED_LOG_PREFIX} mismatched={mismatched.migration_name} "
+        "missing_source=none"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_attestation_failure_without_pending_logs_error_and_returns(
+    tmp_path,
+    caplog,
+):
+    from atlas_brain.storage.migrations import run_migrations
+
+    pool = _AttestationTransportFailurePool()
+    mismatched = _stage_historical_387_mismatch(tmp_path, pool)
+    caplog.set_level(logging.INFO, logger="atlas.storage.migrations")
+
+    await run_migrations(pool, migrations_dir=tmp_path)
+
+    info, error = _content_integrity_log_lines(caplog)
+    assert info == []
+    assert error == [
+        f"{_UNATTESTED_LOG_PREFIX} mismatched={mismatched.migration_name} "
+        "missing_source=none; reviewed history could not be attested for "
+        f"{mismatched.migration_name}: RuntimeError: "
+        "injected attestation transport failure"
+    ]
+    assert pool.applied_sql == []
+    assert not pool._lock().locked()
+
+
+@pytest.mark.asyncio
+async def test_attestation_failure_with_pending_logs_error_and_refuses(
+    tmp_path,
+    caplog,
+):
+    from atlas_brain.storage.migrations import (
+        PendingMigrationContentIntegrityError,
+        run_migrations,
+    )
+
+    pool = _AttestationTransportFailurePool()
+    mismatched = _stage_historical_387_mismatch(tmp_path, pool)
+    (tmp_path / "901_pending.sql").write_text("SELECT 901")
+    caplog.set_level(logging.INFO, logger="atlas.storage.migrations")
+
+    with pytest.raises(PendingMigrationContentIntegrityError) as exc_info:
+        await run_migrations(pool, migrations_dir=tmp_path)
+
+    assert str(exc_info.value) == (
+        "Refusing to apply pending migrations because known historical "
+        f"migration evidence could not be attested for {mismatched.migration_name}"
+    )
+    assert isinstance(exc_info.value.__cause__, RuntimeError)
+    info, error = _content_integrity_log_lines(caplog)
+    assert info == []
+    assert len(error) == 1
+    assert f"mismatched={mismatched.migration_name}" in error[0]
+    assert pool.applied_sql == []
+    assert pool.inserted_with_digest == []
+
+
+@pytest.mark.asyncio
+async def test_log_and_pending_admission_share_one_attestation(
+    tmp_path,
+    caplog,
+    monkeypatch,
+):
+    from atlas_brain.storage.migrations import run_migrations
+
+    calls = _count_real_attestations(monkeypatch)
+    pool = _AttestedReconciliationPool()
+    mismatched = _stage_historical_387_mismatch(tmp_path, pool)
+    (tmp_path / "901_pending.sql").write_text("SELECT 901")
+    caplog.set_level(logging.INFO, logger="atlas.storage.migrations")
+
+    await run_migrations(pool, migrations_dir=tmp_path)
+
+    assert calls == [frozenset({mismatched.migration_name})]
+    info, error = _content_integrity_log_lines(caplog)
+    assert info == [
+        f"{_ATTESTED_LOG_PREFIX} mismatched={mismatched.migration_name} "
+        "missing_source=none"
+    ]
+    assert error == []
+    assert pool.applied_sql == ["SELECT 901"]
+
+
+@pytest.mark.asyncio
+async def test_clean_ledger_logs_no_content_evidence_and_does_not_attest(
+    tmp_path,
+    caplog,
+    monkeypatch,
+):
+    from atlas_brain.storage.migrations import run_migrations
+
+    calls = _count_real_attestations(monkeypatch)
+    pool = _AttestedReconciliationPool()
+    (tmp_path / "900_verified.sql").write_text("SELECT 900")
+    pool.records.append(
+        (900, "900_verified", hashlib.sha256(b"SELECT 900").hexdigest())
+    )
+    (tmp_path / "901_pending.sql").write_text("SELECT 901")
+    caplog.set_level(logging.INFO, logger="atlas.storage.migrations")
+
+    await run_migrations(pool, migrations_dir=tmp_path)
+
+    assert calls == []
+    assert _content_integrity_log_lines(caplog) == ([], [])
+    assert pool.applied_sql == ["SELECT 901"]

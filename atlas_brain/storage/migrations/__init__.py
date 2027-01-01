@@ -225,36 +225,37 @@ async def _migration_content_integrity_report(
     return await migration_content_integrity_report(executor, migration_files)
 
 
-def _log_migration_content_integrity(report: MigrationContentIntegrityReport) -> None:
-    """Expose evidence without making historical records a startup blocker."""
-    if report.legacy_unverified:
-        logger.info(
-            "Migration content identity is unavailable for %d legacy ledger rows",
-            len(report.legacy_unverified),
-        )
-    if report.mismatched or report.missing_source:
-        logger.error(
-            "Migration content integrity mismatch: mismatched=%s missing_source=%s",
-            ", ".join(report.mismatched) or "none",
-            ", ".join(report.missing_source) or "none",
-        )
+@dataclass(frozen=True)
+class _MigrationContentEvidenceAttestation:
+    """The one attestation of a content report's reviewed historical names.
+
+    The start-up log and pending-migration admission both read this result, so
+    a name can never be logged as attested and refused as unresolved, or the
+    reverse, within one run.
+    """
+
+    attested_mismatched: frozenset[str] = frozenset()
+    attested_missing_source: frozenset[str] = frozenset()
+    failed_candidate_names: tuple[str, ...] = ()
+    failure: Exception | None = None
 
 
-async def _unresolved_pending_migration_content_evidence(
+async def _attest_migration_content_evidence(
     executor,
     migration_files: Collection[Path],
     report: MigrationContentIntegrityReport,
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Return evidence that still cannot admit a new migration application.
+) -> _MigrationContentEvidenceAttestation:
+    """Attest the reported names that have a reviewed reconciliation record.
 
     Generic content reports intentionally keep historical discrepancies visible.
-    A current attestation may satisfy admission only for its own reviewed name;
-    it never changes the underlying report or treats unavailable source bytes as
-    verified.
+    A current attestation may settle only its own reviewed name; it never
+    changes the underlying report or treats unavailable source bytes as
+    verified. A failure to attest is returned, not raised: the log must still
+    name the evidence, and only pending-migration admission turns it into a
+    refusal.
     """
-    evidence_names = frozenset(report.mismatched) | frozenset(report.missing_source)
-    if not evidence_names:
-        return report.mismatched, report.missing_source
+    if not (report.mismatched or report.missing_source):
+        return _MigrationContentEvidenceAttestation()
 
     from .reconciliation import (
         attest_known_historical_migration_reconciliations,
@@ -272,7 +273,7 @@ async def _unresolved_pending_migration_content_evidence(
     )
     candidate_names = mismatched_candidate_names | missing_source_candidate_names
     if not candidate_names:
-        return report.mismatched, report.missing_source
+        return _MigrationContentEvidenceAttestation()
 
     try:
         attestations = await attest_known_historical_migration_reconciliations(
@@ -281,36 +282,105 @@ async def _unresolved_pending_migration_content_evidence(
             candidate_names=candidate_names,
         )
     except Exception as exc:
-        raise PendingMigrationContentIntegrityError(
-            "Refusing to apply pending migrations because known historical "
-            "migration evidence could not be attested for "
-            f"{','.join(sorted(candidate_names))}"
-        ) from exc
+        return _MigrationContentEvidenceAttestation(
+            failed_candidate_names=tuple(sorted(candidate_names)),
+            failure=exc,
+        )
 
-    attested_mismatched_names = frozenset(
+    attested_names = frozenset(
         attestation.migration_name
         for attestation in attestations
-        if attestation.migration_name in mismatched_candidate_names
-        and attestation.status == "attested"
+        if attestation.status == "attested"
     )
-    attested_missing_source_names = frozenset(
-        attestation.migration_name
-        for attestation in attestations
-        if attestation.migration_name in missing_source_candidate_names
-        and attestation.status == "attested"
+    return _MigrationContentEvidenceAttestation(
+        attested_mismatched=attested_names & mismatched_candidate_names,
+        attested_missing_source=attested_names & missing_source_candidate_names,
     )
+
+
+def _unattested_migration_content_evidence(
+    report: MigrationContentIntegrityReport,
+    attestation: _MigrationContentEvidenceAttestation,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Return the reported names this run's attestation did not settle."""
     return (
         tuple(
             name
             for name in report.mismatched
-            if name not in attested_mismatched_names
+            if name not in attestation.attested_mismatched
         ),
         tuple(
             name
             for name in report.missing_source
-            if name not in attested_missing_source_names
+            if name not in attestation.attested_missing_source
         ),
     )
+
+
+def _log_migration_content_integrity(
+    report: MigrationContentIntegrityReport,
+    attestation: _MigrationContentEvidenceAttestation,
+) -> None:
+    """Expose evidence without making historical records a startup blocker.
+
+    Every reported name is logged exactly once: names attested as reviewed
+    history at INFO, every other name at ERROR.
+    """
+    if report.legacy_unverified:
+        logger.info(
+            "Migration content identity is unavailable for %d legacy ledger rows",
+            len(report.legacy_unverified),
+        )
+    attested_mismatched = tuple(
+        name for name in report.mismatched if name in attestation.attested_mismatched
+    )
+    attested_missing_source = tuple(
+        name
+        for name in report.missing_source
+        if name in attestation.attested_missing_source
+    )
+    if attested_mismatched or attested_missing_source:
+        logger.info(
+            "Migration content evidence attested as reviewed history: "
+            "mismatched=%s missing_source=%s",
+            ", ".join(attested_mismatched) or "none",
+            ", ".join(attested_missing_source) or "none",
+        )
+    unattested_mismatched, unattested_missing_source = (
+        _unattested_migration_content_evidence(report, attestation)
+    )
+    if not (unattested_mismatched or unattested_missing_source):
+        return
+    if attestation.failure is None:
+        logger.error(
+            "Migration content integrity mismatch: mismatched=%s missing_source=%s",
+            ", ".join(unattested_mismatched) or "none",
+            ", ".join(unattested_missing_source) or "none",
+        )
+        return
+    logger.error(
+        "Migration content integrity mismatch: mismatched=%s missing_source=%s; "
+        "reviewed history could not be attested for %s: %s: %s",
+        ", ".join(unattested_mismatched) or "none",
+        ", ".join(unattested_missing_source) or "none",
+        ", ".join(attestation.failed_candidate_names),
+        type(attestation.failure).__name__,
+        attestation.failure,
+    )
+
+
+def _unresolved_pending_migration_content_evidence(
+    report: MigrationContentIntegrityReport,
+    attestation: _MigrationContentEvidenceAttestation,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Return evidence that still cannot admit a new migration application."""
+    if attestation.failure is not None:
+        raise PendingMigrationContentIntegrityError(
+            "Refusing to apply pending migrations because known historical "
+            "migration evidence could not be attested for "
+            f"{','.join(attestation.failed_candidate_names)}"
+        ) from attestation.failure
+    return _unattested_migration_content_evidence(report, attestation)
 
 
 # Cluster-wide advisory key serializing migration runs. Concurrent first
@@ -722,7 +792,12 @@ async def run_migrations(
                 conn,
                 migration_catalog,
             )
-            _log_migration_content_integrity(integrity_report)
+            integrity_attestation = await _attest_migration_content_evidence(
+                conn,
+                migration_catalog,
+                integrity_report,
+            )
+            _log_migration_content_integrity(integrity_report, integrity_attestation)
             migration_files = migration_catalog
             controlled_dba_pending: list[Path] = []
             if only is None:
@@ -778,10 +853,9 @@ async def run_migrations(
 
             forward_recovery_names = historical_forward_recovery_migration_names()
             unresolved_mismatched, unresolved_missing_source = (
-                await _unresolved_pending_migration_content_evidence(
-                    conn,
-                    migration_catalog,
-                    report=integrity_report,
+                _unresolved_pending_migration_content_evidence(
+                    integrity_report,
+                    integrity_attestation,
                 )
             )
             if unresolved_mismatched or unresolved_missing_source:
@@ -851,17 +925,24 @@ async def run_migrations(
                     conn,
                     migration_catalog,
                 )
-                _log_migration_content_integrity(integrity_report)
+                integrity_attestation = await _attest_migration_content_evidence(
+                    conn,
+                    migration_catalog,
+                    integrity_report,
+                )
+                _log_migration_content_integrity(
+                    integrity_report,
+                    integrity_attestation,
+                )
                 pending = [
                     migration_file
                     for migration_file in migration_files
                     if migration_file.stem not in applied
                 ]
                 unresolved_mismatched, unresolved_missing_source = (
-                    await _unresolved_pending_migration_content_evidence(
-                        conn,
-                        migration_catalog,
-                        report=integrity_report,
+                    _unresolved_pending_migration_content_evidence(
+                        integrity_report,
+                        integrity_attestation,
                     )
                 )
                 if unresolved_mismatched or unresolved_missing_source:
