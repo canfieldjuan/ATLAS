@@ -9,7 +9,7 @@ unreviewed mismatch would appear inside the same line. This implements the
 accepted contract `plans/PR-Migration-Integrity-Log-Split-Contract.md`
 (#2613): attested names are logged at INFO, every other name at ERROR.
 
-Diff-budget override: the runner change is 129 added and 48 removed lines in one file, most of it the existing attestation body moved into one function; the 257 test lines are eight tests, one per contract criterion, each run through the real runner and the real attestation function.
+Diff-budget override: the runner change is 129 added and 48 removed lines in one file, most of it the existing attestation body moved into one function; the 248 test lines are eight tests, one per contract criterion, each run through the real runner and the real attestation function.
 
 ### Problem-derived contract
 
