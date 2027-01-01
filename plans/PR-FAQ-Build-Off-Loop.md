@@ -108,7 +108,7 @@ Every FAQ run now holds one for the length of its build.
   second than before.
 - Not covered: a real Postgres draft table (the in-memory table stands at
   that boundary) and the real embedding model.
-- Reviewer rules triggered: R2, R8.
+- Reviewer rules triggered: R1, R2, R8, R10.
 
 ### Closure declarations
 
