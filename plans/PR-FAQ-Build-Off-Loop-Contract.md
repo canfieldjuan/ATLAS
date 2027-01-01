@@ -120,11 +120,17 @@ builds on the calling thread"). L1 and L3 to L6 of that contract stay.
 ### Failure cases
 
 - **F1. A blocking step raises.** The exception reaches the caller of
-  `generate` as it does today. No draft is saved.
+  `generate` as it does today. If the step is normalize or build, no draft
+  is saved. If it is the report artifact, the FAQ run before it has already
+  returned and saved its draft, as it does today: the report service awaits
+  the FAQ run, save included, before it builds the artifact. This slice does
+  not move the save (I1), so that draft stays.
 - **F2. The request is cancelled while a step is in its thread.** The
   coroutine stops waiting; the thread runs to its end and its result is
-  dropped. No draft is saved, because the save comes after the await. A
-  thread cannot be stopped, so the CPU time is spent either way.
+  dropped. A thread cannot be stopped, so the CPU time is spent either
+  way. Cancelled during normalize or build, no draft is saved, because the
+  save comes after that await. Cancelled during the report artifact, the
+  draft the FAQ run saved before it stays, as in F1.
 - **F3. The default executor has no free thread.** The run waits for one.
   It does not fall back to the event loop.
 
@@ -150,7 +156,8 @@ State table for a run:
 | Normalize and build | Free | One, busy |
 | Saving the draft | Awaits the database | None |
 | Report artifact (report run only) | Free | One, busy |
-| Cancelled mid-step | Free, run ended | Finishes, result dropped |
+| Cancelled during normalize and build | Free, run ended, no draft | Finishes, result dropped |
+| Cancelled during the report artifact | Free, run ended, draft already saved | Finishes, result dropped |
 
 ### Execution model (R8, AGENTS.md 3k.4)
 
@@ -194,7 +201,9 @@ Explicit assumptions, not covered by the component:
     `build_deflection_report_artifact` called directly on that result.
   - C6 (N5, F1). `max_text_chars=0` raises the same `ValueError` and no
     worker thread was started. A build that raises reaches the caller with
-    the same exception and no draft is saved.
+    the same exception and no draft is saved. A report artifact that raises
+    reaches the caller with the same exception, and the draft the FAQ run
+    saved before it is still there.
   - C7 (F2). A no-port run is cancelled mid-build: no draft was saved, and a
     later run on the same service works.
   - C8 (I1). The draft save runs on the event loop's thread.
