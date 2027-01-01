@@ -4462,27 +4462,22 @@ class _AttestationTransportFailurePool(_AttestedReconciliationPool):
         raise RuntimeError("injected attestation transport failure")
 
 
-def _count_real_attestations(monkeypatch):
-    """Count calls while still running the real attestation function."""
-    from atlas_brain.storage.migrations import reconciliation
+class _AttestationProbeRecordingPool(_AttestedReconciliationPool):
+    """Record the ledger probe each real attestation sends for a reviewed name."""
 
-    real = reconciliation.attest_known_historical_migration_reconciliations
-    calls = []
-
-    async def counting(executor, migration_files, *, candidate_names):
-        calls.append(frozenset(candidate_names))
-        return await real(
-            executor,
-            migration_files,
-            candidate_names=candidate_names,
-        )
-
-    monkeypatch.setattr(
-        reconciliation,
-        "attest_known_historical_migration_reconciliations",
-        counting,
+    _LEDGER_PROBE = (
+        "SELECT content_sha256, applied_at FROM schema_migrations "
+        "WHERE name = $1 LIMIT 2"
     )
-    return calls
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.attestation_ledger_probes = []
+
+    async def fetch(self, query, *args):
+        if " ".join(query.split()) == self._LEDGER_PROBE:
+            self.attestation_ledger_probes.append(args)
+        return await super().fetch(query, *args)
 
 
 @pytest.mark.asyncio
@@ -4633,19 +4628,17 @@ async def test_attestation_failure_with_pending_logs_error_and_refuses(
 async def test_log_and_pending_admission_share_one_attestation(
     tmp_path,
     caplog,
-    monkeypatch,
 ):
     from atlas_brain.storage.migrations import run_migrations
 
-    calls = _count_real_attestations(monkeypatch)
-    pool = _AttestedReconciliationPool()
+    pool = _AttestationProbeRecordingPool()
     mismatched = _stage_historical_387_mismatch(tmp_path, pool)
     (tmp_path / "901_pending.sql").write_text("SELECT 901")
     caplog.set_level(logging.INFO, logger="atlas.storage.migrations")
 
     await run_migrations(pool, migrations_dir=tmp_path)
 
-    assert calls == [frozenset({mismatched.migration_name})]
+    assert pool.attestation_ledger_probes == [(mismatched.migration_name,)]
     info, error = _content_integrity_log_lines(caplog)
     assert info == [
         f"{_ATTESTED_LOG_PREFIX} mismatched={mismatched.migration_name} "
@@ -4659,12 +4652,10 @@ async def test_log_and_pending_admission_share_one_attestation(
 async def test_clean_ledger_logs_no_content_evidence_and_does_not_attest(
     tmp_path,
     caplog,
-    monkeypatch,
 ):
     from atlas_brain.storage.migrations import run_migrations
 
-    calls = _count_real_attestations(monkeypatch)
-    pool = _AttestedReconciliationPool()
+    pool = _AttestationProbeRecordingPool()
     (tmp_path / "900_verified.sql").write_text("SELECT 900")
     pool.records.append(
         (900, "900_verified", hashlib.sha256(b"SELECT 900").hexdigest())
@@ -4674,6 +4665,6 @@ async def test_clean_ledger_logs_no_content_evidence_and_does_not_attest(
 
     await run_migrations(pool, migrations_dir=tmp_path)
 
-    assert calls == []
+    assert pool.attestation_ledger_probes == []
     assert _content_integrity_log_lines(caplog) == ([], [])
     assert pool.applied_sql == ["SELECT 901"]

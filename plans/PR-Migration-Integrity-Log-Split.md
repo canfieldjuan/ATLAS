@@ -90,13 +90,15 @@ Explicit assumptions, not covered by a component:
   - C10. `test_clean_ledger_logs_no_content_evidence_and_does_not_attest`.
 - Harness: the existing `_AttestedReconciliationPool` in
   `tests/test_migrations_runner.py`, which answers the real attestation
-  function's catalog queries. The attestation function is never replaced;
-  C7 and C10 wrap it with a counter that calls the real one.
+  function's catalog queries. No first-party function is patched: C7 and
+  C10 count the ledger probe the real attestation sends, recorded by a
+  subclass of that pool.
 - boundary-probe: a settled name must not be an ERROR (C1); an unsettled
   name must not be demoted (C2, C4); mixed input (C3); failure of the check
   itself with and without a pending migration (C5, C6). Two mutants were
   run: ignoring the attestation status fails C4 and existing admission
-  tests; logging every name at ERROR fails C1, C3, C4 and C7.
+  tests; logging every name at ERROR fails C1, C3, C4 and C7. A third,
+  attesting twice for one report, fails C7.
 - Reachability proof: `run_migrations` is the only caller of the three
   helpers, at both of its report sites.
 - Affected surfaces: the start-up log of `atlas_brain/main.py`,
@@ -200,6 +202,6 @@ Parked hardening: none.
 | File | LOC |
 |---|---:|
 | `atlas_brain/storage/migrations/__init__.py` | 177 |
-| `plans/PR-Migration-Integrity-Log-Split.md` | 205 |
-| `tests/test_migrations_runner.py` | 257 |
-| **Total** | **639** |
+| `plans/PR-Migration-Integrity-Log-Split.md` | 207 |
+| `tests/test_migrations_runner.py` | 248 |
+| **Total** | **632** |
