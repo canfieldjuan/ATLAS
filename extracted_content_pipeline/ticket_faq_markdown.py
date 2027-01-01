@@ -7,7 +7,6 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, ItemsView, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
-from functools import partial
 import math
 import re
 from typing import Any
@@ -624,11 +623,6 @@ class TicketFAQMarkdownService:
         )
         if resolved_max_text_chars < 1:
             raise ValueError("max_text_chars must be positive")
-        normalized = source_rows_to_campaign_opportunities(
-            _rows_from_source_material(source_material),
-            target_mode=target_mode,
-            max_text_chars=resolved_max_text_chars,
-        )
         resolved_source_types = (
             tuple(source_types)
             if source_types is not None
@@ -660,31 +654,35 @@ class TicketFAQMarkdownService:
             else self.config.embedding_port
         )
         title_text = title or self.config.title
-        build = partial(
-            build_ticket_faq_markdown,
-            normalized.opportunities,
-            title=title_text,
-            max_items=resolved_max_items,
-            max_evidence_per_item=resolved_max_evidence,
-            source_types=resolved_source_types,
-            window_days=resolved_window_days,
-            as_of_date=resolved_as_of_date,
-            support_contact=resolved_support_contact,
-            intent_rules=resolved_intent_rules,
-            documentation_terms=resolved_documentation_terms,
-            representative_taxonomy_terms=resolved_representative_taxonomy_terms,
-            vocabulary_gap_rules=resolved_vocabulary_gap_rules,
-            embedding_port=resolved_embedding_port,
-        )
-        # A port may load and run an embedding model, which blocks for as long
-        # as the model takes. That build runs in a worker thread so the event
-        # loop keeps serving; the run still waits for it, so the result never
-        # depends on whether the model was already loaded. With no port the
-        # build stays on the calling thread.
-        if resolved_embedding_port is not None:
-            result = await asyncio.to_thread(build)
-        else:
-            result = build()
+        def normalize_and_build() -> tuple[Any, TicketFAQMarkdownResult]:
+            loaded = source_rows_to_campaign_opportunities(
+                _rows_from_source_material(source_material),
+                target_mode=target_mode,
+                max_text_chars=resolved_max_text_chars,
+            )
+            built = build_ticket_faq_markdown(
+                loaded.opportunities,
+                title=title_text,
+                max_items=resolved_max_items,
+                max_evidence_per_item=resolved_max_evidence,
+                source_types=resolved_source_types,
+                window_days=resolved_window_days,
+                as_of_date=resolved_as_of_date,
+                support_contact=resolved_support_contact,
+                intent_rules=resolved_intent_rules,
+                documentation_terms=resolved_documentation_terms,
+                representative_taxonomy_terms=resolved_representative_taxonomy_terms,
+                vocabulary_gap_rules=resolved_vocabulary_gap_rules,
+                embedding_port=resolved_embedding_port,
+            )
+            return loaded, built
+
+        # Normalizing the rows and building the FAQ are plain Python over
+        # every row, and a port may also load and run an embedding model.
+        # Both block for as long as they take, so they run in a worker thread
+        # and the event loop keeps serving. The run still waits for them, so
+        # the result is the same as calling the two functions in order.
+        normalized, result = await asyncio.to_thread(normalize_and_build)
         result = replace(
             result,
             warnings=(

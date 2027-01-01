@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -1720,7 +1721,10 @@ class FAQDeflectionReportService:
             representative_taxonomy_terms=representative_taxonomy_terms,
             vocabulary_gap_rules=vocabulary_gap_rules,
         )
-        return build_deflection_report_artifact(
+        # Rendering the report walks every item and its evidence. It runs in
+        # a worker thread so the event loop keeps serving.
+        return await asyncio.to_thread(
+            build_deflection_report_artifact,
             faq_result,
             title=report_title or DEFAULT_DEFLECTION_REPORT_TITLE,
         )

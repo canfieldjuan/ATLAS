@@ -228,18 +228,21 @@ async def test_another_coroutine_finishes_while_the_model_is_still_loading(packa
     assert len(result.items) == 1
 
 
-# -- C3 (L2): no port, no thread ----------------------------------------------
+# -- C3: no port builds in a worker thread too --------------------------------
+# L2 ("a run with no port builds on the calling thread") was replaced by N1 of
+# plans/PR-FAQ-Build-Off-Loop-Contract.md; tests/test_faq_build_off_loop.py
+# covers it in full.
 
 
-async def test_a_run_with_no_port_builds_on_the_calling_thread(package):
+async def test_a_run_with_no_port_also_builds_in_a_worker_thread(package):
     executor = _CountingExecutor()
     asyncio.get_running_loop().set_default_executor(executor)
 
     without_port = await _run(TicketFAQMarkdownService())
-    assert executor.submitted == 0
+    assert executor.submitted == 1
 
     await _run(_service())
-    assert executor.submitted == 1
+    assert executor.submitted == 2
 
     assert without_port.items == ()
     assert package.construct_threads != []
