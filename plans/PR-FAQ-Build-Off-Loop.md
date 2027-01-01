@@ -10,7 +10,7 @@ rendered its artifact on the loop as well. The contract's timing table shows
 the loop stopped for about 12 seconds at the file row cap; every other
 request in the process waited.
 
-Diff-budget override: the code change is 34 added lines in two files; the tests are 345 lines because each contract criterion is its own test against the real services and the real normalize, build and report functions, and the plan is the rest.
+Diff-budget override: the code change is 34 added lines in two files; the new test file is 370 lines because each contract criterion is its own test against the real services and the real normalize, build and report functions, and the plan is the rest.
 
 ### Problem-derived contract
 
@@ -208,9 +208,9 @@ Parked hardening: none.
 
 | File | LOC |
 |---|---:|
-| `extracted_content_pipeline/faq_deflection_report.py` | 5 |
-| `extracted_content_pipeline/ticket_faq_markdown.py` | 29 |
-| `plans/PR-FAQ-Build-Off-Loop.md` | 191 |
-| `tests/test_embedding_faq_load_off_loop.py` | 7 |
-| `tests/test_faq_build_off_loop.py` | 345 |
-| **Total** | **577** |
+| `extracted_content_pipeline/faq_deflection_report.py` | 6 |
+| `extracted_content_pipeline/ticket_faq_markdown.py` | 60 |
+| `plans/PR-FAQ-Build-Off-Loop.md` | 216 |
+| `tests/test_embedding_faq_load_off_loop.py` | 11 |
+| `tests/test_faq_build_off_loop.py` | 370 |
+| **Total** | **663** |
