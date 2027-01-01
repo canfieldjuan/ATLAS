@@ -323,5 +323,5 @@ Parked hardening: none.
 
 | File | LOC |
 |---|---:|
-| `plans/PR-FAQ-Build-Off-Loop-Contract.md` | 318 |
-| **Total** | **318** |
+| `plans/PR-FAQ-Build-Off-Loop-Contract.md` | 327 |
+| **Total** | **327** |
