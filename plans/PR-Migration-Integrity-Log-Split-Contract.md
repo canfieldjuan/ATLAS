@@ -208,8 +208,12 @@ Explicit assumptions, not covered by a component:
   - C7 (M5). In one run with a pending migration, attestation is performed
     once per report.
   - C8 (I2). The existing admission tests in
-    `tests/test_migrations_runner.py` and the five
-    `tests/test_*_migration_repair.py` files pass unedited.
+    `tests/test_migrations_runner.py` and the five repair test files pass
+    unedited: `tests/test_b2b_campaign_partner_migration_repair.py`,
+    `tests/test_b2b_company_signal_promotion_migration_repair.py`,
+    `tests/test_b2b_watchlist_alert_events_migration_repair.py`,
+    `tests/test_eom_public_onboarding_migration_repair.py`,
+    `tests/test_presence_unknown_count_migration_repair.py`.
   - C9 (I3, I6). `tests/test_migration_content_integrity_preflight.py`
     passes unedited.
   - C10 (F5, M3). A clean ledger: neither record, and attestation is not
@@ -323,5 +327,5 @@ Parked hardening: none.
 
 | File | LOC |
 |---|---:|
-| `plans/PR-Migration-Integrity-Log-Split-Contract.md` | 327 |
-| **Total** | **327** |
+| `plans/PR-Migration-Integrity-Log-Split-Contract.md` | 331 |
+| **Total** | **331** |
