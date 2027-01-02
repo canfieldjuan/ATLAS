@@ -247,6 +247,6 @@ re-run read-only against the deployed database on 2027-01-01.
 ## Estimated diff size
 
 | File | LOC |
-|---|---|
+|---|---:|
 | `plans/PR-Migration-Preflight-Attested-Verdict-Contract.md` | 252 |
 | **Total** | **252** |
