@@ -38,16 +38,20 @@ bytes verified, and the read-only preflight continues to report that mismatch.
 
    - `verified` and `legacy_unverified` can proceed under the normal runner
      policy. Legacy null hashes remain visible; they are not silently repaired.
-   - `unresolved_drift` may be admissible only when every reported mismatched
-     **and** missing-source name has matching known reconciliation evidence,
-     every reported evidence entry is `attested`, and no unknown or
-     non-attested discrepancy remains. The preflight still exits 2 to preserve
-     forensic truth; do not treat exit 2 alone as approval.
-   - Any unknown discrepancy; any reported mismatch or missing-source item
-     without matching, currently attested evidence; target mismatch; or a
-     `could_not_determine` result is a stop condition. Do not probe a known
-     reconciliation that is not an active mismatch as a reason to stop an
-     otherwise clean target.
+   - `attested_drift` (exit 0, only with `--attest-known-reconciliations`)
+     means every reported mismatched **and** missing-source name has
+     currently attested reviewed evidence. It is the same decision the runner
+     makes before it applies a pending migration, made by the same function.
+     The names stay listed under `report` and `admission.attested`: they are
+     reviewed history, not verified source.
+   - `unresolved_drift` (exit 2) is a stop condition. With the attestation
+     flag, `admission.unattested` names each reported item that has no
+     reviewed record or whose evidence is not currently `attested`. Without
+     the flag no evidence was gathered, so any reported name gives this
+     result; rerun with the flag before judging it.
+   - A target mismatch or a `could_not_determine` result (exit 3) is a stop
+     condition. A known reconciliation that is not an active discrepancy is
+     not probed and is no reason to stop an otherwise clean target.
 
 4. Deploy the admission-policy release to every Atlas process that can invoke
    `run_migrations()` before adding a later migration-bearing release. This
