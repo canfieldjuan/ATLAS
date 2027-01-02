@@ -93,9 +93,11 @@ This PR adds this contract file only.
   `{"attested": {"mismatched": [...], "missing_source": [...]},
   "unattested": {"mismatched": [...], "missing_source": [...]}}`. Each
   reported name appears in exactly one of the four lists, in report order.
-- **V6.** `report`, `counts`, `known_reconciliation_evidence`,
-  `check_completed` and `database_target` are unchanged in every run. An
-  attested name stays in `report.mismatched` or `report.missing_source`.
+- **V6.** `report`, `counts`, `check_completed` and `database_target` are
+  unchanged in every run. An attested name stays in `report.mismatched` or
+  `report.missing_source`. `known_reconciliation_evidence` keeps its shape
+  and holds one entry per name the shared function probed; it differs from
+  today only in case F6.
 - **V7.** The attested and unattested lists come from the same function the
   runner uses to admit a pending migration. The script keeps no candidate
   selection or status comparison of its own.
@@ -127,6 +129,13 @@ This PR adds this contract file only.
   attested ones are still listed under `admission.attested`.
 - **F4.** Target confirmation is missing or wrong. Exit 3 before any
   connection, as today.
+- **F6.** A reported name whose only reviewed record is for the other
+  category: mismatched with a missing-source record, or the reverse. The
+  runner selects candidates per category (`__init__.py:268-276`) and does not
+  probe it. The script today selects from the combined set
+  (`check_migration_content_integrity.py:167-169`), probes it and prints an
+  entry the runner would ignore. Under this contract the script follows the
+  runner: no evidence entry, the name under `admission.unattested`, exit 2.
 - **F5.** A reviewed record exists for a name that is not reported. It is not
   probed and does not appear in `admission`, as today.
 
@@ -167,6 +176,10 @@ no retries, no shared state between runs.
 - **C10.** Mutants: ignoring the evidence fails C1; treating any entry as
   attested fails C2 and C4; dropping unknown names fails C3; applying the
   verdict without the flag fails C5.
+- **C11.** F6: a name reported as mismatched that has only a missing-source
+  record, with a catalog that would attest it: exit 2, the name under
+  `admission.unattested.mismatched`, and no evidence entry for it. Mutant:
+  selecting candidates from the combined set fails this test.
 
 Tests use the file's existing fixture connections. No first-party function is
 patched, and no assertion is made on a mock's call arguments.
@@ -248,5 +261,5 @@ re-run read-only against the deployed database on 2027-01-01.
 
 | File | LOC |
 |---|---:|
-| `plans/PR-Migration-Preflight-Attested-Verdict-Contract.md` | 252 |
-| **Total** | **252** |
+| `plans/PR-Migration-Preflight-Attested-Verdict-Contract.md` | 265 |
+| **Total** | **265** |
