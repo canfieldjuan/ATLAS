@@ -62,9 +62,9 @@ What a correct fix must do, from the problem alone:
 
 ## Scope (this PR)
 
-Max files: 1
 Ownership lane: eom/migration-content-integrity
 Slice phase: Production hardening
+Max files: 1
 
 This PR adds this contract file only.
 
