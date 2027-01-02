@@ -177,9 +177,12 @@ no retries, no shared state between runs.
   attested fails C2 and C4; dropping unknown names fails C3; applying the
   verdict without the flag fails C5.
 - **C11.** F6: a name reported as mismatched that has only a missing-source
-  record, with a catalog that would attest it: exit 2, the name under
-  `admission.unattested.mismatched`, and no evidence entry for it. Mutant:
-  selecting candidates from the combined set fails this test.
+  record: exit 2, the name under `admission.unattested.mismatched`, and no
+  evidence entry for it. Mutant: selecting candidates from the combined set
+  fails this test. Measured on 2027-01-02 with the real probes: each of the
+  five missing-source probes tried (382, 022b, 067, 297, 272) returns
+  `not_attested` for a name whose ledger row has a digest, so F6 changes
+  only the evidence listing, never a verdict.
 
 Tests use the file's existing fixture connections. No first-party function is
 patched, and no assertion is made on a mock's call arguments.
@@ -261,5 +264,5 @@ re-run read-only against the deployed database on 2027-01-01.
 
 | File | LOC |
 |---|---:|
-| `plans/PR-Migration-Preflight-Attested-Verdict-Contract.md` | 265 |
-| **Total** | **265** |
+| `plans/PR-Migration-Preflight-Attested-Verdict-Contract.md` | 268 |
+| **Total** | **268** |
