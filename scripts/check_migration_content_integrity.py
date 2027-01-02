@@ -8,9 +8,14 @@ the migration runner, evolves `schema_migrations`, or executes migration SQL.
 
 Exit status:
   0: the configured target was displayed, or the check completed without
-     mismatched or missing-source evidence.
+     mismatched or missing-source evidence, or (only with
+     `--attest-known-reconciliations`) every reported name is attested as
+     reviewed history: status `attested_drift`. Attested names stay listed
+     under `report`; they are not verified source.
      Legacy null hashes remain explicitly visible as `legacy_unverified`.
-  2: mismatched or missing-source evidence requires reconciliation.
+  2: mismatched or missing-source evidence requires reconciliation. With
+     `--attest-known-reconciliations`, at least one reported name is not
+     attested; `admission.unattested` names it.
   3: the check could not determine the state (for example, connection failure).
 """
 
@@ -32,12 +37,12 @@ if str(ROOT) not in sys.path:
 from atlas_brain.storage.config import db_settings  # noqa: E402
 from atlas_brain.storage.migrations import (  # noqa: E402
     MIGRATIONS_DIR,
+    MigrationContentEvidenceAttestation,
     MigrationContentIntegrityReport,
+    attest_migration_content_evidence,
+    attested_migration_content_evidence,
     migration_content_integrity_report,
-)
-from atlas_brain.storage.migrations.reconciliation import (  # noqa: E402
-    attest_known_historical_migration_reconciliations,
-    known_historical_reconciliation_names,
+    unattested_migration_content_evidence,
 )
 
 
@@ -76,8 +81,15 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
-def _status(report: MigrationContentIntegrityReport) -> tuple[str, int]:
+def _status(
+    report: MigrationContentIntegrityReport,
+    attestation: MigrationContentEvidenceAttestation | None,
+) -> tuple[str, int]:
     if report.mismatched or report.missing_source:
+        if attestation is not None and not any(
+            unattested_migration_content_evidence(report, attestation)
+        ):
+            return "attested_drift", 0
         return "unresolved_drift", UNRESOLVED_DRIFT_EXIT
     if report.legacy_unverified:
         return "legacy_unverified", 0
@@ -87,9 +99,9 @@ def _status(report: MigrationContentIntegrityReport) -> tuple[str, int]:
 def _report_payload(
     report: MigrationContentIntegrityReport,
     *,
-    reconciliation_evidence: list[dict[str, object]] | None = None,
+    attestation: MigrationContentEvidenceAttestation | None = None,
 ) -> tuple[int, dict[str, object]]:
-    status, exit_code = _status(report)
+    status, exit_code = _status(report, attestation)
     categories = {
         "verified": list(report.verified),
         "legacy_unverified": list(report.legacy_unverified),
@@ -103,8 +115,22 @@ def _report_payload(
         "report": categories,
         "counts": {name: len(values) for name, values in categories.items()},
     }
-    if reconciliation_evidence is not None:
-        payload["known_reconciliation_evidence"] = reconciliation_evidence
+    if attestation is not None:
+        payload["known_reconciliation_evidence"] = [
+            entry.as_payload() for entry in attestation.attestations
+        ]
+        attested = attested_migration_content_evidence(report, attestation)
+        unattested = unattested_migration_content_evidence(report, attestation)
+        payload["admission"] = {
+            "attested": {
+                "mismatched": list(attested[0]),
+                "missing_source": list(attested[1]),
+            },
+            "unattested": {
+                "mismatched": list(unattested[0]),
+                "missing_source": list(unattested[1]),
+            },
+        }
     return exit_code, payload
 
 
@@ -155,22 +181,18 @@ async def run_migration_content_integrity_preflight(
 ) -> tuple[int, dict[str, object]]:
     """Read the packaged catalog and ledger in a transaction that rejects writes."""
     migration_files = sorted(migrations_dir.glob("*.sql"))
-    reconciliation_evidence: list[dict[str, object]] | None = None
+    attestation: MigrationContentEvidenceAttestation | None = None
     async with connection.transaction(readonly=True):
         report = await migration_content_integrity_report(connection, migration_files)
         if attest_known_reconciliations:
-            reported_names = frozenset(report.mismatched) | frozenset(
-                report.missing_source
+            # The runner's own attestation decides the verdict, so this
+            # receipt and a later migration run cannot disagree.
+            attestation = await attest_migration_content_evidence(
+                connection, migration_files, report
             )
-            attestations = await attest_known_historical_migration_reconciliations(
-                connection,
-                migration_files,
-                candidate_names=(
-                    reported_names & known_historical_reconciliation_names()
-                ),
-            )
-            reconciliation_evidence = [attestation.as_payload() for attestation in attestations]
-    return _report_payload(report, reconciliation_evidence=reconciliation_evidence)
+            if attestation.failure is not None:
+                raise attestation.failure
+    return _report_payload(report, attestation=attestation)
 
 
 async def _main(

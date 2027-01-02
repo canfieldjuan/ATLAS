@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from atlas_brain.storage import migrations as migrations_mod
 from atlas_brain.storage.migrations import reconciliation as reconciliation_mod
 from atlas_brain.storage import recurring_invoice_schema
 
@@ -1217,8 +1218,13 @@ async def test_known_387_reconciliation_attests_catalog_without_verifying_source
         attest_known_reconciliations=True,
     )
 
-    assert code == module.UNRESOLVED_DRIFT_EXIT
-    assert payload["status"] == "unresolved_drift"
+    assert code == 0
+    assert payload["exit_code"] == 0
+    assert payload["status"] == "attested_drift"
+    assert payload["admission"]["unattested"] == {
+        "mismatched": [],
+        "missing_source": [],
+    }
     assert payload["report"]["mismatched"] == [record.migration_name]
     assert payload["known_reconciliation_evidence"] == [{
         "reconciliation_id": record.reconciliation_id,
@@ -1262,8 +1268,13 @@ async def test_known_382_reconciliation_attests_complete_catalog_without_source(
         attest_known_reconciliations=True,
     )
 
-    assert code == module.UNRESOLVED_DRIFT_EXIT
-    assert payload["status"] == "unresolved_drift"
+    assert code == 0
+    assert payload["exit_code"] == 0
+    assert payload["status"] == "attested_drift"
+    assert payload["admission"]["unattested"] == {
+        "mismatched": [],
+        "missing_source": [],
+    }
     assert payload["report"]["missing_source"] == [record.migration_name]
     assert payload["known_reconciliation_evidence"] == [{
         "reconciliation_id": record.reconciliation_id,
@@ -1398,7 +1409,13 @@ async def test_known_379_recovery_attests_only_after_its_own_391_and_392_receipt
         attest_known_reconciliations=True,
     )
 
-    assert code == module.UNRESOLVED_DRIFT_EXIT
+    assert code == 0
+    assert payload["exit_code"] == 0
+    assert payload["status"] == "attested_drift"
+    assert payload["admission"]["unattested"] == {
+        "mismatched": [],
+        "missing_source": [],
+    }
     evidence = payload["known_reconciliation_evidence"]
     assert len(evidence) == 1
     assert evidence[0]["recovery_receipt_ready"] is True
@@ -1709,8 +1726,13 @@ async def test_known_067_reconciliation_attests_catalog_without_source(
         attest_known_reconciliations=True,
     )
 
-    assert code == module.UNRESOLVED_DRIFT_EXIT
-    assert payload["status"] == "unresolved_drift"
+    assert code == 0
+    assert payload["exit_code"] == 0
+    assert payload["status"] == "attested_drift"
+    assert payload["admission"]["unattested"] == {
+        "mismatched": [],
+        "missing_source": [],
+    }
     assert payload["report"]["missing_source"] == [record.migration_name]
     assert payload["known_reconciliation_evidence"] == [{
         "reconciliation_id": record.reconciliation_id,
@@ -1869,8 +1891,13 @@ async def test_known_297_reconciliation_attests_catalog_without_source(
         attest_known_reconciliations=True,
     )
 
-    assert code == module.UNRESOLVED_DRIFT_EXIT
-    assert payload["status"] == "unresolved_drift"
+    assert code == 0
+    assert payload["exit_code"] == 0
+    assert payload["status"] == "attested_drift"
+    assert payload["admission"]["unattested"] == {
+        "mismatched": [],
+        "missing_source": [],
+    }
     assert payload["report"]["missing_source"] == [record.migration_name]
     assert payload["known_reconciliation_evidence"] == [{
         "reconciliation_id": record.reconciliation_id,
@@ -2074,8 +2101,13 @@ async def test_known_272_reconciliation_attests_catalog_without_source(
         attest_known_reconciliations=True,
     )
 
-    assert code == module.UNRESOLVED_DRIFT_EXIT
-    assert payload["status"] == "unresolved_drift"
+    assert code == 0
+    assert payload["exit_code"] == 0
+    assert payload["status"] == "attested_drift"
+    assert payload["admission"]["unattested"] == {
+        "mismatched": [],
+        "missing_source": [],
+    }
     assert payload["report"]["missing_source"] == [record.migration_name]
     assert payload["known_reconciliation_evidence"] == [{
         "reconciliation_id": record.reconciliation_id,
@@ -2597,8 +2629,13 @@ async def test_known_022b_reconciliation_attests_named_renamed_source_without_ro
         attest_known_reconciliations=True,
     )
 
-    assert code == module.UNRESOLVED_DRIFT_EXIT
-    assert payload["status"] == "unresolved_drift"
+    assert code == 0
+    assert payload["exit_code"] == 0
+    assert payload["status"] == "attested_drift"
+    assert payload["admission"]["unattested"] == {
+        "mismatched": [],
+        "missing_source": [],
+    }
     assert payload["report"]["missing_source"] == [record.migration_name]
     assert payload["known_reconciliation_evidence"] == [
         {
@@ -3041,3 +3078,267 @@ def test_main_rejects_attestation_with_show_target_before_connection(
 
     assert exc_info.value.code == 2
     assert "requires --expected-target" in capsys.readouterr().err
+
+
+def _two_reviewed_names_connection(
+    tmp_path: Path,
+    *,
+    zero_active_null_period_rows: bool = True,
+    extra_records: tuple[tuple[str, str | None], ...] = (),
+) -> FakeConnection:
+    """One reviewed mismatch (387) and one reviewed missing source (382)."""
+    mismatch = reconciliation_mod.MIGRATION_387_RECONCILIATION
+    missing = (
+        reconciliation_mod.MIGRATION_382_EOM_PUBLIC_ONBOARDING_TOKENS_RECONCILIATION
+    )
+    _write_migration(tmp_path, mismatch.migration_name, _migration_387_source())
+    return FakeConnection(
+        [
+            (mismatch.migration_name, mismatch.historical_ledger_sha256),
+            (missing.migration_name, None),
+            *extra_records,
+        ],
+        reconciliation_rows=[{
+            "content_sha256": mismatch.historical_ledger_sha256,
+            "applied_at": mismatch.observed_applied_at,
+        }],
+        public_onboarding_reconciliation_rows=[{
+            "content_sha256": None,
+            "applied_at": missing.observed_applied_at,
+        }],
+        zero_active_null_period_rows=zero_active_null_period_rows,
+    )
+
+
+_VERDICT_CASES = (
+    ("every name attested", {}, 0, "attested_drift"),
+    (
+        "one entry not attested",
+        {"zero_active_null_period_rows": False},
+        2,
+        "unresolved_drift",
+    ),
+    (
+        "one name has no reviewed record",
+        {"extra_records": (("903_unreviewed", "f" * 64),)},
+        2,
+        "unresolved_drift",
+    ),
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("case", "kwargs", "expected_code", "status"), _VERDICT_CASES)
+async def test_attested_run_exit_status_is_the_runner_admission_verdict(
+    case: str,
+    kwargs: dict[str, object],
+    expected_code: int,
+    status: str,
+    tmp_path: Path,
+) -> None:
+    connection = _two_reviewed_names_connection(tmp_path, **kwargs)
+
+    code, payload = await module.run_migration_content_integrity_preflight(
+        connection,
+        migrations_dir=tmp_path,
+        attest_known_reconciliations=True,
+    )
+
+    assert code == expected_code, case
+    assert payload["exit_code"] == code, case
+    assert payload["status"] == status, case
+
+    runner_connection = _two_reviewed_names_connection(tmp_path, **kwargs)
+    migration_files = sorted(tmp_path.glob("*.sql"))
+    report = await migrations_mod.migration_content_integrity_report(
+        runner_connection, migration_files
+    )
+    attestation = await migrations_mod.attest_migration_content_evidence(
+        runner_connection, migration_files, report
+    )
+    runner_refuses = any(
+        migrations_mod._unresolved_pending_migration_content_evidence(
+            report, attestation
+        )
+    )
+    assert runner_refuses is (code == module.UNRESOLVED_DRIFT_EXIT), case
+    assert connection.execute_calls == []
+
+
+@pytest.mark.asyncio
+async def test_attested_run_lists_every_reported_name_once_and_keeps_the_report(
+    tmp_path: Path,
+) -> None:
+    mismatch = reconciliation_mod.MIGRATION_387_RECONCILIATION.migration_name
+    missing = (
+        reconciliation_mod.MIGRATION_382_EOM_PUBLIC_ONBOARDING_TOKENS_RECONCILIATION
+    ).migration_name
+
+    _, attested = await module.run_migration_content_integrity_preflight(
+        _two_reviewed_names_connection(tmp_path),
+        migrations_dir=tmp_path,
+        attest_known_reconciliations=True,
+    )
+    _, one_failed = await module.run_migration_content_integrity_preflight(
+        _two_reviewed_names_connection(tmp_path, zero_active_null_period_rows=False),
+        migrations_dir=tmp_path,
+        attest_known_reconciliations=True,
+    )
+    _, one_unreviewed = await module.run_migration_content_integrity_preflight(
+        _two_reviewed_names_connection(
+            tmp_path, extra_records=(("903_unreviewed", "f" * 64),)
+        ),
+        migrations_dir=tmp_path,
+        attest_known_reconciliations=True,
+    )
+
+    assert attested["admission"] == {
+        "attested": {"mismatched": [mismatch], "missing_source": [missing]},
+        "unattested": {"mismatched": [], "missing_source": []},
+    }
+    assert attested["report"]["mismatched"] == [mismatch]
+    assert attested["report"]["missing_source"] == [missing]
+    assert attested["counts"]["mismatched"] == 1
+    assert attested["counts"]["missing_source"] == 1
+    assert [
+        entry["status"] for entry in attested["known_reconciliation_evidence"]
+    ] == ["attested", "attested"]
+    assert one_failed["admission"] == {
+        "attested": {"mismatched": [], "missing_source": [missing]},
+        "unattested": {"mismatched": [mismatch], "missing_source": []},
+    }
+    assert one_unreviewed["admission"] == {
+        "attested": {"mismatched": [mismatch], "missing_source": [missing]},
+        "unattested": {"mismatched": [], "missing_source": ["903_unreviewed"]},
+    }
+
+
+@pytest.mark.asyncio
+async def test_run_without_attestation_flag_keeps_exit_2_and_adds_no_admission(
+    tmp_path: Path,
+) -> None:
+    code, payload = await module.run_migration_content_integrity_preflight(
+        _two_reviewed_names_connection(tmp_path),
+        migrations_dir=tmp_path,
+    )
+
+    assert code == module.UNRESOLVED_DRIFT_EXIT
+    assert payload["exit_code"] == module.UNRESOLVED_DRIFT_EXIT
+    assert payload["status"] == "unresolved_drift"
+    assert "admission" not in payload
+    assert "known_reconciliation_evidence" not in payload
+
+
+@pytest.mark.asyncio
+async def test_attested_run_without_reported_names_keeps_its_status(
+    tmp_path: Path,
+) -> None:
+    _write_migration(tmp_path, "901_legacy", b"SELECT 'legacy';\n")
+    connection = FakeConnection([("901_legacy", None)])
+
+    code, payload = await module.run_migration_content_integrity_preflight(
+        connection,
+        migrations_dir=tmp_path,
+        attest_known_reconciliations=True,
+    )
+
+    assert code == 0
+    assert payload["exit_code"] == 0
+    assert payload["status"] == "legacy_unverified"
+    assert payload["known_reconciliation_evidence"] == []
+    assert payload["admission"] == {
+        "attested": {"mismatched": [], "missing_source": []},
+        "unattested": {"mismatched": [], "missing_source": []},
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "connection_kwargs", "status"),
+    [
+        ("legacy fence still installed", {}, "recovery_required"),
+        ("recovered but not schema bound", {"recovered": True}, "schema_binding_required"),
+    ],
+)
+async def test_non_attested_evidence_status_is_unattested(
+    case: str,
+    connection_kwargs: dict[str, bool],
+    status: str,
+    tmp_path: Path,
+) -> None:
+    record = reconciliation_mod.MIGRATION_379_COMMERCIAL_BILLING_RUN_FENCE_FORWARD_RECOVERY
+    connection = _Migration379PreflightConnection(**connection_kwargs)
+    _stage_migration_379_recovery_sources(tmp_path)
+
+    code, payload = await module.run_migration_content_integrity_preflight(
+        connection,
+        migrations_dir=tmp_path,
+        attest_known_reconciliations=True,
+    )
+
+    assert payload["known_reconciliation_evidence"][0]["status"] == status, case
+    assert code == module.UNRESOLVED_DRIFT_EXIT, case
+    assert payload["status"] == "unresolved_drift", case
+    assert payload["admission"]["unattested"]["missing_source"] == [
+        record.migration_name
+    ], case
+    assert payload["admission"]["attested"] == {
+        "mismatched": [],
+        "missing_source": [],
+    }, case
+
+
+@pytest.mark.asyncio
+async def test_name_reviewed_only_for_the_other_category_is_not_probed(
+    tmp_path: Path,
+) -> None:
+    record = (
+        reconciliation_mod.MIGRATION_382_EOM_PUBLIC_ONBOARDING_TOKENS_RECONCILIATION
+    )
+    _write_migration(tmp_path, record.migration_name, b"SELECT 'other';\n")
+    connection = _migration_382_connection(ledger_digest="a" * 64)
+
+    code, payload = await module.run_migration_content_integrity_preflight(
+        connection,
+        migrations_dir=tmp_path,
+        attest_known_reconciliations=True,
+    )
+
+    assert payload["report"]["mismatched"] == [record.migration_name]
+    assert code == module.UNRESOLVED_DRIFT_EXIT
+    assert payload["status"] == "unresolved_drift"
+    assert payload["known_reconciliation_evidence"] == []
+    assert payload["admission"]["unattested"]["mismatched"] == [record.migration_name]
+    assert connection.fetch_calls == [
+        ("SELECT name, content_sha256 FROM schema_migrations", ()),
+    ]
+
+
+class _ReconciliationQueryFailsConnection(FakeConnection):
+    async def fetch(self, query: str, *args: object):
+        if query != "SELECT name, content_sha256 FROM schema_migrations":
+            raise RuntimeError("catalog read failed")
+        return await super().fetch(query, *args)
+
+
+@pytest.mark.asyncio
+async def test_attestation_failure_is_not_reported_as_a_verdict(
+    tmp_path: Path,
+) -> None:
+    record = reconciliation_mod.MIGRATION_387_RECONCILIATION
+    _write_migration(tmp_path, record.migration_name, _migration_387_source())
+    records = [(record.migration_name, record.historical_ledger_sha256)]
+
+    with pytest.raises(RuntimeError, match="catalog read failed"):
+        await module.run_migration_content_integrity_preflight(
+            _ReconciliationQueryFailsConnection(records),
+            migrations_dir=tmp_path,
+            attest_known_reconciliations=True,
+        )
+
+    code, payload = await module.run_migration_content_integrity_preflight(
+        _ReconciliationQueryFailsConnection(records),
+        migrations_dir=tmp_path,
+    )
+    assert code == module.UNRESOLVED_DRIFT_EXIT
+    assert "admission" not in payload

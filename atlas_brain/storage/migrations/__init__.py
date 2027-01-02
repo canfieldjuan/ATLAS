@@ -226,25 +226,26 @@ async def _migration_content_integrity_report(
 
 
 @dataclass(frozen=True)
-class _MigrationContentEvidenceAttestation:
+class MigrationContentEvidenceAttestation:
     """The one attestation of a content report's reviewed historical names.
 
-    The start-up log and pending-migration admission both read this result, so
-    a name can never be logged as attested and refused as unresolved, or the
-    reverse, within one run.
+    The start-up log, pending-migration admission and the read-only preflight
+    all read this result, so a name can never be logged or reported as attested
+    and refused as unresolved, or the reverse, within one run.
     """
 
     attested_mismatched: frozenset[str] = frozenset()
     attested_missing_source: frozenset[str] = frozenset()
+    attestations: tuple[object, ...] = ()
     failed_candidate_names: tuple[str, ...] = ()
     failure: Exception | None = None
 
 
-async def _attest_migration_content_evidence(
+async def attest_migration_content_evidence(
     executor,
     migration_files: Collection[Path],
     report: MigrationContentIntegrityReport,
-) -> _MigrationContentEvidenceAttestation:
+) -> MigrationContentEvidenceAttestation:
     """Attest the reported names that have a reviewed reconciliation record.
 
     Generic content reports intentionally keep historical discrepancies visible.
@@ -255,7 +256,7 @@ async def _attest_migration_content_evidence(
     refusal.
     """
     if not (report.mismatched or report.missing_source):
-        return _MigrationContentEvidenceAttestation()
+        return MigrationContentEvidenceAttestation()
 
     from .reconciliation import (
         attest_known_historical_migration_reconciliations,
@@ -273,7 +274,7 @@ async def _attest_migration_content_evidence(
     )
     candidate_names = mismatched_candidate_names | missing_source_candidate_names
     if not candidate_names:
-        return _MigrationContentEvidenceAttestation()
+        return MigrationContentEvidenceAttestation()
 
     try:
         attestations = await attest_known_historical_migration_reconciliations(
@@ -282,7 +283,7 @@ async def _attest_migration_content_evidence(
             candidate_names=candidate_names,
         )
     except Exception as exc:
-        return _MigrationContentEvidenceAttestation(
+        return MigrationContentEvidenceAttestation(
             failed_candidate_names=tuple(sorted(candidate_names)),
             failure=exc,
         )
@@ -292,15 +293,35 @@ async def _attest_migration_content_evidence(
         for attestation in attestations
         if attestation.status == "attested"
     )
-    return _MigrationContentEvidenceAttestation(
+    return MigrationContentEvidenceAttestation(
         attested_mismatched=attested_names & mismatched_candidate_names,
         attested_missing_source=attested_names & missing_source_candidate_names,
+        attestations=tuple(attestations),
     )
 
 
-def _unattested_migration_content_evidence(
+def attested_migration_content_evidence(
     report: MigrationContentIntegrityReport,
-    attestation: _MigrationContentEvidenceAttestation,
+    attestation: MigrationContentEvidenceAttestation,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Return the reported names this run's attestation settled."""
+    return (
+        tuple(
+            name
+            for name in report.mismatched
+            if name in attestation.attested_mismatched
+        ),
+        tuple(
+            name
+            for name in report.missing_source
+            if name in attestation.attested_missing_source
+        ),
+    )
+
+
+def unattested_migration_content_evidence(
+    report: MigrationContentIntegrityReport,
+    attestation: MigrationContentEvidenceAttestation,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Return the reported names this run's attestation did not settle."""
     return (
@@ -319,7 +340,7 @@ def _unattested_migration_content_evidence(
 
 def _log_migration_content_integrity(
     report: MigrationContentIntegrityReport,
-    attestation: _MigrationContentEvidenceAttestation,
+    attestation: MigrationContentEvidenceAttestation,
 ) -> None:
     """Expose evidence without making historical records a startup blocker.
 
@@ -331,13 +352,8 @@ def _log_migration_content_integrity(
             "Migration content identity is unavailable for %d legacy ledger rows",
             len(report.legacy_unverified),
         )
-    attested_mismatched = tuple(
-        name for name in report.mismatched if name in attestation.attested_mismatched
-    )
-    attested_missing_source = tuple(
-        name
-        for name in report.missing_source
-        if name in attestation.attested_missing_source
+    attested_mismatched, attested_missing_source = (
+        attested_migration_content_evidence(report, attestation)
     )
     if attested_mismatched or attested_missing_source:
         logger.info(
@@ -347,7 +363,7 @@ def _log_migration_content_integrity(
             ", ".join(attested_missing_source) or "none",
         )
     unattested_mismatched, unattested_missing_source = (
-        _unattested_migration_content_evidence(report, attestation)
+        unattested_migration_content_evidence(report, attestation)
     )
     if not (unattested_mismatched or unattested_missing_source):
         return
@@ -371,7 +387,7 @@ def _log_migration_content_integrity(
 
 def _unresolved_pending_migration_content_evidence(
     report: MigrationContentIntegrityReport,
-    attestation: _MigrationContentEvidenceAttestation,
+    attestation: MigrationContentEvidenceAttestation,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Return evidence that still cannot admit a new migration application."""
     if attestation.failure is not None:
@@ -380,7 +396,7 @@ def _unresolved_pending_migration_content_evidence(
             "migration evidence could not be attested for "
             f"{','.join(attestation.failed_candidate_names)}"
         ) from attestation.failure
-    return _unattested_migration_content_evidence(report, attestation)
+    return unattested_migration_content_evidence(report, attestation)
 
 
 # Cluster-wide advisory key serializing migration runs. Concurrent first
@@ -792,7 +808,7 @@ async def run_migrations(
                 conn,
                 migration_catalog,
             )
-            integrity_attestation = await _attest_migration_content_evidence(
+            integrity_attestation = await attest_migration_content_evidence(
                 conn,
                 migration_catalog,
                 integrity_report,
@@ -925,7 +941,7 @@ async def run_migrations(
                     conn,
                     migration_catalog,
                 )
-                integrity_attestation = await _attest_migration_content_evidence(
+                integrity_attestation = await attest_migration_content_evidence(
                     conn,
                     migration_catalog,
                     integrity_report,
